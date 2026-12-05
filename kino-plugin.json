@@ -1,7 +1,7 @@
 {
   "id": "lectoronlinetmo",
   "name": "LectorOnlineTMO",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "apiVersion": 14,
   "entry": "plugin.js",
   "icon": "icon.png",
@@ -106,16 +106,28 @@
       "labelEn": "Verify access on LectorOnlineTMO",
       "type": "action",
       "devices": ["phone"],
-      "hint": "Abre el sitio para completar la verificación de seguridad y guardar la sesión.",
-      "hintEn": "Opens the site to complete the security check and save your session."
+      "hint": "Abre el sitio para verificar; al cargar la portada pulsa «Listo».",
+      "hintEn": "Opens the site to verify; once it loads tap «Done» at the top."
     },
     {
       "key": "cookieHeader",
       "label": "Cookies manuales (opcional)",
       "labelEn": "Manual cookies (optional)",
       "type": "password",
-      "hint": "Útil en TV si el sitio pide verificación: pega cf_clearance=...",
-      "hintEn": "Useful on TV if the site asks for verification: paste cf_clearance=..."
+      "hint": "Útil en TV o si falla la ventana: pega cf_clearance=... separadas por ;",
+      "hintEn": "Useful on TV or if web fails: paste cf_clearance=... separated by ;"
+    },
+    {
+      "key": "cookieHeader2",
+      "label": "Cookies adicionales (parte 2)",
+      "labelEn": "Extra cookies (part 2)",
+      "type": "password"
+    },
+    {
+      "key": "cookieHeader3",
+      "label": "Cookies adicionales (parte 3)",
+      "labelEn": "Extra cookies (part 3)",
+      "type": "password"
     },
     {
       "key": "userAgent",

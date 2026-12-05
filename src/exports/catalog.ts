@@ -13,9 +13,16 @@ import {
   sanitizeKinoId,
   tmoClient,
 } from "../api/tmoClient";
-import { isEnglishLang, pickMessage } from "../core/errors";
+import { isEnglishLang, normalizeError, pickMessage } from "../core/errors";
 import { logger } from "../core/logger";
-import { BASE_URL, withExportMiddleware } from "../core/middleware";
+import {
+  BASE_URL,
+  getCfLastStatus,
+  getConfiguredVisualBrowserUserAgent,
+  hasConfiguredCookies,
+  markCfStatus,
+  withExportMiddleware,
+} from "../core/middleware";
 import { MangaListItem } from "../types/api";
 
 function toKinoMangaItem(m: MangaListItem): KinoItem {
@@ -69,7 +76,7 @@ export const home = withExportMiddleware("home", async () => {
     }
   }
 
-  const [today, week, fresh] = await Promise.all([
+  const [todayRes, weekRes, freshRes] = await Promise.allSettled([
     tmoClient.getMangas({ order: "views_today", lang, perPage: 12 }),
     tmoClient.getMangas({ order: "views_week", lang, perPage: 12 }),
     tmoClient.getMangas({ order: "new", lang, perPage: 12 }),
@@ -78,36 +85,54 @@ export const home = withExportMiddleware("home", async () => {
   const filterList = (list: MangaListItem[]) =>
     list.filter((m) => showAdult || !m.adult).map(toKinoMangaItem);
 
-  const todayItems = filterList(today.data || []);
-  if (todayItems.length > 0) {
-    rows.push({
-      id: "tmo-tendencias",
-      title: en ? "Trending today" : "Tendencias hoy",
-      ref: "order:views_today",
-      genre: "anime",
-      items: todayItems,
-    });
+  if (todayRes.status === "fulfilled") {
+    const todayItems = filterList(todayRes.value.data || []);
+    if (todayItems.length > 0) {
+      rows.push({
+        id: "tmo-tendencias",
+        title: en ? "Trending today" : "Tendencias hoy",
+        ref: "order:views_today",
+        genre: "anime",
+        items: todayItems,
+      });
+    }
   }
 
-  const weekItems = filterList(week.data || []);
-  if (weekItems.length > 0) {
-    rows.push({
-      id: "tmo-semana",
-      title: en ? "Popular this week" : "Populares esta semana",
-      ref: "order:views_week",
-      genre: "anime",
-      items: weekItems,
-    });
+  if (weekRes.status === "fulfilled") {
+    const weekItems = filterList(weekRes.value.data || []);
+    if (weekItems.length > 0) {
+      rows.push({
+        id: "tmo-semana",
+        title: en ? "Popular this week" : "Populares esta semana",
+        ref: "order:views_week",
+        genre: "anime",
+        items: weekItems,
+      });
+    }
   }
 
-  const newItems = filterList(fresh.data || []);
-  if (newItems.length > 0) {
-    rows.push({
-      id: "tmo-nuevos",
-      title: en ? "New releases" : "Nuevos lanzamientos",
-      ref: "order:new",
-      genre: "anime",
-      items: newItems,
+  if (freshRes.status === "fulfilled") {
+    const newItems = filterList(freshRes.value.data || []);
+    if (newItems.length > 0) {
+      rows.push({
+        id: "tmo-nuevos",
+        title: en ? "New releases" : "Nuevos lanzamientos",
+        ref: "order:new",
+        genre: "anime",
+        items: newItems,
+      });
+    }
+  }
+
+  if (
+    todayRes.status === "rejected" &&
+    weekRes.status === "rejected" &&
+    freshRes.status === "rejected"
+  ) {
+    const firstErr = normalizeError(todayRes.reason);
+    logger.warn("home", "home", "home_graceful_fallback", {
+      code: firstErr.code,
+      cloudflare: Boolean(firstErr.isCloudflare),
     });
   }
 
@@ -258,24 +283,27 @@ export const validateSettings = withExportMiddleware(
 
 export const settingsStatus = withExportMiddleware("settingsStatus", async () => {
   const en = isEnglishLang();
-  const hasCfgCookie =
-    typeof kino !== "undefined" &&
-    typeof kino.config?.get("cookieHeader") === "string" &&
-    String(kino.config.get("cookieHeader")).trim().length > 0;
-  const hasStoredCookie =
-    typeof kino !== "undefined" &&
-    typeof kino.storage?.get("cf_cookie_header") === "string" &&
-    String(kino.storage.get("cf_cookie_header")).trim().length > 0;
+  const hasCookies = hasConfiguredCookies();
+  const lastStatus = getCfLastStatus();
+
+  let statusText: string;
+  if (!hasCookies) {
+    statusText = en
+      ? "No saved cookies (direct access)"
+      : "Sin cookies guardadas (acceso directo)";
+  } else if (lastStatus === "cf_blocked") {
+    statusText = en
+      ? "Saved cookies need a new verification (Cloudflare blocked)"
+      : "Cookies guardadas requieren nueva verificación (Cloudflare bloqueó)";
+  } else {
+    statusText = en
+      ? "Session cookies saved (ready for Cloudflare)"
+      : "Cookies de sesión guardadas (listo para Cloudflare)";
+  }
 
   return {
-    status:
-      hasCfgCookie || hasStoredCookie
-        ? en
-          ? "Session cookies saved (ready for Cloudflare)"
-          : "Cookies de sesión guardadas (listo para Cloudflare)"
-        : en
-          ? "No saved cookies (direct access)"
-          : "Sin cookies guardadas (acceso directo)",
+    status: statusText,
+    hide: ["cookieHeader2", "cookieHeader3"],
   };
 });
 
@@ -291,28 +319,57 @@ export const action = withExportMiddleware(
             : "Este aparato no puede abrir el navegador visual. Pega las cookies abajo.",
         };
       }
+      const chosenUa = getConfiguredVisualBrowserUserAgent();
       const r = await kino.visualBrowser.open({
         url: BASE_URL + "/",
         title: "LectorOnlineTMO",
-        doneWhen: { cookies: ["cf_clearance"] },
         collect: {
-          cookies: ["cf_clearance"],
-          storeAs: { setting: "cookieHeader", format: "header" },
+          cookies: ["cf_clearance", "__cf_bm", "cf_chl_rc_m", "XSRF-TOKEN", "lectortmo_session"],
+          storeAs: {
+            setting: "cookieHeader",
+            spill: ["cookieHeader2", "cookieHeader3"],
+            format: "header",
+          },
         },
-        userAgent: "browser",
-        timeoutMs: 180000,
+        userAgent: chosenUa,
+        timeoutMs: 300000,
       });
-      if (r.userAgent && kino.storage) {
-        kino.storage.set("cf_user_agent", r.userAgent);
-      }
       logger.info(requestId, "action:linkCf", "visual_browser_done", {
         status: r.status,
         stored: Boolean(r.stored),
+        count: r.storedNames?.length || 0,
       });
-      if (r.status !== "done" || !r.stored) {
+
+      if (r.status === "closed") {
         return {
-          message: en ? "Verification was not completed." : "No se completó la verificación.",
+          message: en
+            ? "Window closed before tapping Done. Open again, wait for the page to load and tap Done."
+            : "Ventana cerrada sin pulsar Listo. Abre de nuevo, espera que cargue el sitio y pulsa Listo.",
         };
+      }
+      if (r.status === "timeout") {
+        return {
+          message: en
+            ? "Verification timed out. Try again and tap Done once the homepage loads."
+            : "Se agotó el tiempo de espera. Intenta de nuevo y pulsa Listo cuando cargue la portada.",
+        };
+      }
+      if (!r.stored) {
+        return {
+          message: en
+            ? "No cookies were captured on this visit. Wait for the page to finish loading before tapping Done."
+            : "No se detectaron cookies en esta visita. Espera a que cargue completamente la portada antes de pulsar Listo.",
+        };
+      }
+
+      if (r.userAgent && typeof kino.storage?.set === "function") {
+        kino.storage.set("cf_user_agent", r.userAgent);
+      }
+      markCfStatus("clear");
+      try {
+        kino.cookies?.clear?.();
+      } catch {
+        /* noop */
       }
       return {
         message: en ? "Access verified and cookies saved." : "Acceso verificado y cookies guardadas.",
@@ -324,13 +381,15 @@ export const action = withExportMiddleware(
       try {
         kino.storage?.remove("cf_cookie_header");
         kino.storage?.remove("cf_user_agent");
+        markCfStatus("clear");
+        kino.cookies?.clear?.();
       } catch {
         /* noop */
       }
       logger.info(requestId, "action:clearSession", "session_cleared");
       return {
         message: en ? "Saved cookies cleared." : "Cookies guardadas borradas.",
-        clearSettings: ["cookieHeader", "userAgent"],
+        clearSettings: ["cookieHeader", "cookieHeader2", "cookieHeader3", "userAgent"],
         refresh: true,
       };
     }

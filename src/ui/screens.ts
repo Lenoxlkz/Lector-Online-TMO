@@ -24,7 +24,13 @@ import {
 } from "../api/tmoClient";
 import { isEnglishLang, normalizeError, pickMessage } from "../core/errors";
 import { logger } from "../core/logger";
-import { BASE_URL, buildImageHeaders, withExportMiddleware } from "../core/middleware";
+import {
+  BASE_URL,
+  buildImageHeaders,
+  getConfiguredVisualBrowserUserAgent,
+  markCfStatus,
+  withExportMiddleware,
+} from "../core/middleware";
 import {
   ChapterCommentItem,
   ChapterDetailResponse,
@@ -502,8 +508,8 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
       role: "warning",
       title: "Verificación requerida",
       titleEn: "Verification required",
-      text: "LectorOnlineTMO pidió verificación de seguridad. Completa el acceso para cargar el catálogo.",
-      textEn: "LectorOnlineTMO asked for a security check. Complete access to load the catalog.",
+      text: "LectorOnlineTMO pidió verificación de seguridad. Completa el control, espera que cargue la portada y pulsa «Listo» arriba.",
+      textEn: "LectorOnlineTMO asked for a security check. Complete it, wait for the homepage to load and tap «Done» at the top.",
       action: {
         label: "Verificar acceso",
         labelEn: "Verify access",
@@ -2060,33 +2066,53 @@ export const screenEvent = withExportMiddleware(
             toastEn: "This device lacks visual browser. Paste cookies in Settings.",
           };
         }
+        const chosenUa = getConfiguredVisualBrowserUserAgent();
         const vb = await kino.visualBrowser.open({
           url: BASE_URL + "/",
           title: "Verificación LectorOnlineTMO",
-          doneWhen: { cookies: ["cf_clearance"] },
           collect: {
-            cookies: ["cf_clearance"],
+            cookies: ["cf_clearance", "__cf_bm", "cf_chl_rc_m", "XSRF-TOKEN", "lectortmo_session"],
             storeAs: {
               setting: "cookieHeader",
+              spill: ["cookieHeader2", "cookieHeader3"],
               format: "header",
               thenEvent: "cfVerified",
             },
           },
-          userAgent: "browser",
-          timeoutMs: 180000,
+          userAgent: chosenUa,
+          timeoutMs: 300000,
         });
-        if (vb.userAgent && kino.storage) {
+        if (vb.status === "closed") {
+          return {
+            toast: "Ventana cerrada sin pulsar Listo. Intenta de nuevo y pulsa Listo cuando cargue.",
+            toastEn: "Window closed before tapping Done. Try again and tap Done once loaded.",
+          };
+        }
+        if (vb.status === "timeout") {
+          return {
+            toast: "Se agotó el tiempo. Intenta de nuevo y pulsa Listo al cargar la portada.",
+            toastEn: "Timed out. Try again and tap Done when the homepage loads.",
+          };
+        }
+        if (!vb.stored) {
+          return {
+            toast: "No se detectaron cookies aún. Espera que cargue el sitio antes de pulsar Listo.",
+            toastEn: "No cookies captured yet. Wait for the site to finish loading before Done.",
+          };
+        }
+        if (vb.userAgent && typeof kino.storage?.set === "function") {
           kino.storage.set("cf_user_agent", vb.userAgent);
         }
-        return vb.stored
-          ? {
-              toast: "Verificación lista, cargando catálogo...",
-              toastEn: "Verification done, loading catalog...",
-            }
-          : {
-              toast: "No se completó la verificación.",
-              toastEn: "Verification was not completed.",
-            };
+        markCfStatus("clear");
+        try {
+          kino.cookies?.clear?.();
+        } catch {
+          /* noop */
+        }
+        return {
+          toast: "Verificación lista, cargando catálogo...",
+          toastEn: "Verification done, loading catalog...",
+        };
       }
 
       if (name === "cfVerified") {

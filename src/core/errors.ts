@@ -202,6 +202,15 @@ export function normalizeError(err: unknown, requestId?: string): PluginError {
       { requestId },
     );
   }
+  if (code === "store_failed") {
+    return new PluginError(
+      "unavailable",
+      anyErr?.message || "store_failed",
+      "Las cookies superaron el límite de guardado. Pega solo cf_clearance=... en Ajustes.",
+      "Cookies exceeded the storage limit. Paste only cf_clearance=... in Settings.",
+      { requestId },
+    );
+  }
   if (code === "timeout") {
     return new PluginError(
       "unavailable",

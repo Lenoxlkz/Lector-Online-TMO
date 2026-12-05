@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildText } from "../scripts/build.mjs";
 import { featureApiVersion, validateManifest } from "../sdk/contract.mjs";
 import { createKino, kitCall } from "../sdk/kino-shim.mjs";
+import { kitScreenCall } from "../sdk/kit-call.mjs";
 import {
   checkScreenAnswer,
   checkScreenTree,
@@ -26,7 +27,7 @@ assert.equal(manifestCheck.ok, true, "kino-plugin.json debe validar sin errores"
 const manifest = manifestCheck.manifest;
 assert.equal(manifest.id, "lectoronlinetmo");
 assert.equal(manifest.name, "LectorOnlineTMO");
-assert.equal(manifest.version, "1.1.0");
+assert.equal(manifest.version, "1.1.1");
 const pluginUrl = pathToFileURL(join(ROOT, "plugin.js")).href;
 const plugin = await import(pluginUrl);
 const effectiveApiVersion = featureApiVersion(manifest);
@@ -371,7 +372,12 @@ test("settings y acciones: validateSettings, settingsStatus, linkCf (visualBrows
   assert.equal(linkRes.refresh, true);
 
   const clearRes = await runWithKino(kino, () => plugin.action("clearSession"));
-  assert.deepEqual(clearRes.clearSettings, ["cookieHeader", "userAgent"]);
+  assert.deepEqual(clearRes.clearSettings, [
+    "cookieHeader",
+    "cookieHeader2",
+    "cookieHeader3",
+    "userAgent",
+  ]);
 });
 
 test("Kino Social: openShare abre la hoja y sendShare pide instalar Kino Social si falta", async () => {
@@ -593,6 +599,98 @@ test("v2 lector de novela, comentarios y reporte de capítulo sin imágenes", as
   assert.ok(
     requests.some((r) => r.url === "/api/chapter-reports/public" && r.method === "POST"),
     "Debe enviar POST a /api/chapter-reports/public",
+  );
+});
+
+test("v1.1.1 instalación y Cloudflare: home() no lanza alerta al instalar, GET sin Origin y settingsStatus detecta bloqueo", async () => {
+  const requests = [];
+  const { kino } = createKino(manifest, {
+    config: {
+      lang: "es",
+      cookieHeader: "cf_clearance=part1_",
+      cookieHeader2: "part2_",
+      cookieHeader3: "part3",
+    },
+    fetchImpl: createScenarioFetch("cloudflare_403", requests),
+  });
+
+  // 1. home() bajo Cloudflare 403 devuelve [] sin fallar (evita alerta "No cargó" tras instalar)
+  const homeRows = await runWithKino(kino, () => plugin.home());
+  assert.deepEqual(homeRows, []);
+
+  // 2. GET no envía Origin y une las 3 partes de cookies (spill)
+  assert.ok(requests.length >= 1);
+  for (const r of requests) {
+    assert.equal(r.headers.Origin || r.headers.origin, undefined);
+    assert.equal(r.headers.Cookie || r.headers.cookie, "cf_clearance=part1_part2_part3");
+  }
+
+  // 3. settingsStatus oculta cookieHeader2/cookieHeader3 y reporta que Cloudflare bloqueó esas cookies
+  const status = await runWithKino(kino, () => plugin.settingsStatus());
+  assert.deepEqual(status.hide, ["cookieHeader2", "cookieHeader3"]);
+  assert.ok(
+    status.status.includes("requieren nueva verificación"),
+    `Estado esperado con aviso de bloqueo CF, recibido: ${status.status}`,
+  );
+});
+
+test("v1.1.1 visualBrowser: sin doneWhen (muestra Listo), usa spill, respeta UA propio y no guarda UA si se cierra", async () => {
+  const capturedAsks = [];
+  const customUa = "CustomAndroidBrowser/140.0";
+  const { kino: closedKino } = createKino(
+    { ...manifest, apiVersion: effectiveApiVersion },
+    {
+      config: { lang: "es", userAgent: customUa },
+      visualBrowser: async (ask) => {
+        capturedAsks.push(ask);
+        return { status: "closed" };
+      },
+    },
+  );
+
+  // 1. Si la persona cierra sin pulsar Listo, no guarda cf_user_agent ni falla
+  const closedRes = await runWithKino(closedKino, () =>
+    kitCall.run("action", () => plugin.action("linkCf")),
+  );
+  assert.ok(closedRes.message.includes("Listo"));
+  assert.equal(closedKino.storage.get("cf_user_agent"), null);
+  assert.equal(capturedAsks[0].options.hasDoneWhen, false, "No debe tener doneWhen que cierre a los 3s");
+  assert.equal(capturedAsks[0].options.userAgent, customUa, "Debe respetar el UA configurado");
+  assert.deepEqual(capturedAsks[0].options.storeAs?.spill, ["cookieHeader2", "cookieHeader3"]);
+
+  // 2. Desde verifyCloudflare en pantalla: omite doneWhen, usa thenEvent y guarda UA solo al completar
+  const screenAsks = [];
+  const { kino: okScreenKino } = createKino(
+    { ...manifest, apiVersion: effectiveApiVersion },
+    {
+      device: "phone",
+      config: { lang: "es" },
+      visualBrowser: async (ask) => {
+        screenAsks.push(ask);
+        return {
+          status: "done",
+          cookies: {
+            cf_clearance: "c".repeat(450),
+            __cf_bm: "b".repeat(140),
+          },
+        };
+      },
+    },
+  );
+
+  const verifyEv = await runWithKino(okScreenKino, () =>
+    kitCall.run("screenEvent", () =>
+      kitScreenCall.run({ press: true }, () =>
+        plugin.screenEvent(fakeScreenEvent("verifyCloudflare", { device: "phone" })),
+      ),
+    ),
+  );
+  assert.equal(screenAsks[0].options.hasDoneWhen, false);
+  assert.equal(screenAsks[0].options.storeAs?.thenEvent, "cfVerified");
+  assert.ok(verifyEv.toast.includes("Verificación lista"));
+  assert.ok(
+    String(okScreenKino.storage.get("cf_user_agent") || "").includes("Chrome/140.0.0.0"),
+    "Debe guardar el UA efectivo del navegador visual tras completar",
   );
 });
 

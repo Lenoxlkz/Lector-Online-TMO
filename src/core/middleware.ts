@@ -20,7 +20,10 @@ import { logger } from "./logger";
 
 export const BASE_URL = "https://lectortmo.online";
 export const DEFAULT_USER_AGENT =
-  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+
+const COOKIE_SETTING_KEYS = ["cookieHeader", "cookieHeader2", "cookieHeader3"] as const;
+const CF_STATUS_KEY = "cf_last_status";
 
 let reqSeq = 0;
 export function nextRequestId(prefix = "req"): string {
@@ -63,20 +66,93 @@ export interface SessionHeaders {
   cookieHeader: string;
 }
 
+function readJoinedConfigCookies(): string {
+  try {
+    if (typeof kino === "undefined" || !kino.config) return "";
+    const parts: string[] = [];
+    for (const key of COOKIE_SETTING_KEYS) {
+      const val = kino.config.get(key);
+      if (typeof val === "string" && val.length > 0) {
+        parts.push(val);
+      }
+    }
+    return parts.join("").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function hasConfiguredCookies(): boolean {
+  if (readJoinedConfigCookies().length > 0) return true;
+  try {
+    if (typeof kino !== "undefined" && kino.storage) {
+      const storedCookie = kino.storage.get("cf_cookie_header");
+      return typeof storedCookie === "string" && storedCookie.trim().length > 0;
+    }
+  } catch {
+    /* noop */
+  }
+  return false;
+}
+
+export function getConfiguredVisualBrowserUserAgent(): string {
+  try {
+    if (typeof kino !== "undefined" && kino.config) {
+      const cfgUa = kino.config.get("userAgent");
+      if (typeof cfgUa === "string") {
+        const trimmed = cfgUa.trim();
+        if (
+          trimmed.length >= 1 &&
+          trimmed.length <= 300 &&
+          [...trimmed].every((ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) <= 0x7e)
+        ) {
+          return trimmed;
+        }
+      }
+    }
+  } catch {
+    /* noop */
+  }
+  return "browser";
+}
+
+export function markCfStatus(status: "ok" | "cf_blocked" | "clear"): void {
+  try {
+    if (typeof kino === "undefined" || !kino.storage) return;
+    if (status === "clear") {
+      kino.storage.remove(CF_STATUS_KEY);
+      return;
+    }
+    const prev = kino.storage.get(CF_STATUS_KEY);
+    if (prev !== status) {
+      kino.storage.set(CF_STATUS_KEY, status);
+    }
+  } catch {
+    /* noop */
+  }
+}
+
+export function getCfLastStatus(): string {
+  try {
+    if (typeof kino !== "undefined" && kino.storage) {
+      return String(kino.storage.get(CF_STATUS_KEY) || "");
+    }
+  } catch {
+    /* noop */
+  }
+  return "";
+}
+
 /**
  * Lee User-Agent y cookies guardadas desde kino.config o kino.storage.
  * Nunca registra ni expone el valor de las cookies en logs.
  */
 export function resolveSessionHeaders(): SessionHeaders {
-  let cookieHeader = "";
+  let cookieHeader = readJoinedConfigCookies();
   let userAgent = "";
 
   try {
     if (typeof kino !== "undefined" && kino.config) {
-      const cfgCookie = kino.config.get("cookieHeader");
-      if (typeof cfgCookie === "string" && cfgCookie.trim()) {
-        cookieHeader = cfgCookie.trim();
-      }
       const cfgUa = kino.config.get("userAgent");
       if (typeof cfgUa === "string" && cfgUa.trim()) {
         userAgent = cfgUa.trim();
@@ -152,12 +228,21 @@ export const authAndHeadersMiddleware: MiddlewareFn = async (ctx, next) => {
       ? "en-US,en;q=0.9,es;q=0.8"
       : "es-CO,es;q=0.9,en;q=0.8";
 
-  ctx.headers = {
+  const baseHeaders: Record<string, string> = {
     Accept: "application/json, text/plain, */*",
     "Accept-Language": acceptLang,
     Referer: BASE_URL + "/",
-    Origin: BASE_URL,
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Dest": "empty",
     "User-Agent": userAgent,
+  };
+  if (ctx.method !== "GET" && ctx.method !== "HEAD") {
+    baseHeaders.Origin = BASE_URL;
+  }
+
+  ctx.headers = {
+    ...baseHeaders,
     ...ctx.headers,
   };
 
@@ -236,6 +321,7 @@ async function transportFetch<T>(ctx: RequestContext<T>): Promise<ResponseSnapsh
   const durationMs = Date.now() - ctx.startedAt;
 
   if (resp.status === 204 || resp.status === 205 || resp.status === 304) {
+    markCfStatus("ok");
     return { status: resp.status, data: null as T, headers: resp.headers || {}, durationMs };
   }
 
@@ -247,6 +333,7 @@ async function transportFetch<T>(ctx: RequestContext<T>): Promise<ResponseSnapsh
       bodyText = "";
     }
     const isCf = detectCloudflareChallenge(resp.status, bodyText, resp.headers);
+    if (isCf) markCfStatus("cf_blocked");
     throw new ApiError(resp.status, ctx.path, bodyText, {
       isCloudflareChallenge: isCf,
       requestId: ctx.requestId,
@@ -256,17 +343,21 @@ async function transportFetch<T>(ctx: RequestContext<T>): Promise<ResponseSnapsh
   const ct = (resp.headers?.["content-type"] || "").toLowerCase();
   const rawText = resp.text();
   if (!rawText || rawText.trim().length === 0) {
+    markCfStatus("ok");
     return { status: resp.status, data: null as T, headers: resp.headers || {}, durationMs };
   }
 
   // Si un 200 OK trae HTML de Cloudflare en vez de JSON, detectarlo también
   if (!ct.includes("json") && rawText.trim().startsWith("<")) {
     const isCf = detectCloudflareChallenge(403, rawText, resp.headers);
+    if (isCf) markCfStatus("cf_blocked");
     throw new ApiError(isCf ? 403 : 502, ctx.path, rawText.slice(0, 500), {
       isCloudflareChallenge: isCf,
       requestId: ctx.requestId,
     });
   }
+
+  markCfStatus("ok");
 
   let parsed: unknown;
   try {
