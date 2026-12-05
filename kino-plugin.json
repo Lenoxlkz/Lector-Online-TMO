@@ -1,0 +1,137 @@
+{
+  "id": "lectortmo",
+  "name": "LectorTMO",
+  "version": "1.0.0",
+  "apiVersion": 14,
+  "entry": "plugin.js",
+  "icon": "icon.png",
+  "description": "Catálogo y lector de manga, manhwa y manhua de LectorTMO en español e inglés, con seguimiento de lectura y pantallas para celular y TV.",
+  "color": "#C81E3A",
+  "catalogOnly": true,
+  "categories": ["anime", "utilities"],
+  "hosts": ["lectortmo.online", "*.lectortmo.online"],
+  "capabilities": [
+    "search",
+    "home",
+    "browse",
+    "episodes",
+    "resolve",
+    "screen"
+  ],
+  "screen": {
+    "label": "LectorTMO",
+    "labelEn": "LectorTMO",
+    "icon": "bookmark",
+    "menuOpens": "screen"
+  },
+  "recommends": ["kinotvapp/kino-social"],
+  "enhancements": {
+    "20": {
+      "visualBrowser": true,
+      "openFrom": {
+        "routes": ["detail", "reader"]
+      },
+      "consumes": {
+        "social": {
+          "repo": "kinotvapp/kino-social",
+          "door": "wall",
+          "calls": ["share"]
+        }
+      }
+    },
+    "22": {
+      "capabilities": ["progress"]
+    }
+  },
+  "settings": [
+    {
+      "key": "sectionCatalog",
+      "label": "Catálogo y lectura",
+      "labelEn": "Catalog & reader",
+      "type": "section"
+    },
+    {
+      "key": "lang",
+      "label": "Idioma del catálogo",
+      "labelEn": "Catalog language",
+      "type": "select",
+      "default": "es",
+      "options": [
+        { "value": "es", "label": "Español", "labelEn": "Spanish" },
+        { "value": "en", "label": "Inglés", "labelEn": "English" },
+        { "value": "all", "label": "Todos", "labelEn": "All" }
+      ]
+    },
+    {
+      "key": "readerMode",
+      "label": "Modo de lectura",
+      "labelEn": "Reader mode",
+      "type": "select",
+      "default": "strip",
+      "options": [
+        { "value": "strip", "label": "Cascada vertical (webtoon)", "labelEn": "Vertical strip (webtoon)" },
+        { "value": "paged", "label": "Por páginas (manga)", "labelEn": "Paged (manga)" }
+      ]
+    },
+    {
+      "key": "rtl",
+      "label": "Lectura de derecha a izquierda (manga)",
+      "labelEn": "Right-to-left reading (manga)",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "showAdult",
+      "label": "Mostrar títulos +18",
+      "labelEn": "Show 18+ titles",
+      "type": "toggle",
+      "default": false,
+      "unlockWith": "adultCode"
+    },
+    {
+      "key": "sectionSession",
+      "label": "Acceso y cookies (Cloudflare)",
+      "labelEn": "Access & cookies (Cloudflare)",
+      "type": "section"
+    },
+    {
+      "key": "status",
+      "label": "Estado de conexión",
+      "labelEn": "Connection status",
+      "type": "status"
+    },
+    {
+      "key": "linkCf",
+      "label": "Verificar acceso en LectorTMO",
+      "labelEn": "Verify access on LectorTMO",
+      "type": "action",
+      "devices": ["phone"],
+      "hint": "Abre el sitio para completar la verificación de seguridad y guardar la sesión.",
+      "hintEn": "Opens the site to complete the security check and save your session."
+    },
+    {
+      "key": "cookieHeader",
+      "label": "Cookies manuales (opcional)",
+      "labelEn": "Manual cookies (optional)",
+      "type": "password",
+      "hint": "Útil en TV si el sitio pide verificación: pega cf_clearance=...",
+      "hintEn": "Useful on TV if the site asks for verification: paste cf_clearance=..."
+    },
+    {
+      "key": "userAgent",
+      "label": "User-Agent del navegador (opcional)",
+      "labelEn": "Browser User-Agent (optional)",
+      "type": "text",
+      "hint": "Debe coincidir con el navegador donde obtuviste las cookies.",
+      "hintEn": "Must match the browser where you obtained the cookies."
+    },
+    {
+      "key": "clearSession",
+      "label": "Borrar cookies guardadas",
+      "labelEn": "Clear saved cookies",
+      "type": "action",
+      "confirm": "¿Quieres borrar las cookies y el User-Agent guardados?",
+      "confirmEn": "Do you want to clear the saved cookies and User-Agent?"
+    }
+  ]
+}

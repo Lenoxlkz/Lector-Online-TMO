@@ -1,0 +1,6 @@
+{
+  "name": "LectorTMO · Plugin Kino",
+  "description": "Plugin de Kino para leer mangas, manhwas y manhuas de LectorTMO con middleware de producción, pantallas adaptadas para celular y TV, progreso de lectura y consola de pruebas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
