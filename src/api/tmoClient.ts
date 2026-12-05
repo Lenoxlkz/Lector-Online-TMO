@@ -1,7 +1,7 @@
 /**
- * Cliente API de producción para LectorTMO (https://lectortmo.online).
- * Consolida los 30 endpoints observados en el cliente TypeScript original,
- * ejecutando todas las peticiones a través del middleware centralizado.
+ * Cliente API de producción para LectorOnlineTMO (https://lectortmo.online).
+ * Consolida todos los endpoints observados en el sitio y los ejecuta a través
+ * del middleware centralizado.
  */
 
 import { BASE_URL, executeWithMiddleware } from "../core/middleware";
@@ -11,10 +11,13 @@ import {
   ChapterReportResponse,
   CommentsHighlightsResponse,
   GenreApiItem,
+  GroupDetailResponse,
   GroupsResponse,
   LatestChaptersResponse,
   ListStatsResponse,
   MangaDetailResponse,
+  MangaIndexResponse,
+  MangaListItem,
   MangaListResponse,
   NotificationsResponse,
   RankingResponse,
@@ -26,13 +29,17 @@ import {
   SHAPE_CHAPTER_DETAIL,
   SHAPE_COMMENTS_HIGHLIGHTS,
   SHAPE_GENRES,
+  SHAPE_GROUP_DETAIL,
   SHAPE_GROUPS,
   SHAPE_LATEST_CHAPTERS,
   SHAPE_MANGA_DETAIL,
+  SHAPE_MANGA_INDEX,
   SHAPE_MANGA_LIST,
   SHAPE_NOTIFICATIONS,
   SHAPE_RANKING,
   SHAPE_SEARCH_LIST,
+  SHAPE_UPLOADERS_RANKING,
+  UploadersRankingResponse,
 } from "../types/api";
 
 export type MangaOrder =
@@ -156,6 +163,50 @@ export function normalizeMediaUrl(
   return (BASE_URL + "/" + trimmed).slice(0, 2048);
 }
 
+/**
+ * Valida que una URL externa cumpla estrictamente con ScreenUrl.read (`https://`, host público con punto).
+ */
+export function isValidPublicHttpsUrl(rawUrl: string | null | undefined): string | undefined {
+  if (!rawUrl || typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  if (!/^[\x21-\x7E]+$/.test(trimmed)) return undefined;
+  if (trimmed.slice(0, 8).toLowerCase() !== "https://") return undefined;
+  if (/%(?![0-9A-Fa-f]{2})/.test(trimmed) || trimmed.split("#").length > 2) return undefined;
+  const rest = trimmed.slice(8);
+  const cut = rest.search(/[/?#]/);
+  const authority = rest.slice(0, cut < 0 ? rest.length : cut);
+  const tail = cut < 0 ? "" : rest.slice(cut);
+  if (!authority || authority.includes("@")) return undefined;
+  const colon = authority.indexOf(":");
+  if (colon >= 0) {
+    const port = authority.slice(colon + 1);
+    if (!/^[0-9]*$/.test(port)) return undefined;
+    if (port !== "" && port.replace(/^0+/, "") !== "443") return undefined;
+  }
+  const host = (colon >= 0 ? authority.slice(0, colon) : authority).toLowerCase();
+  if (!host || host.length > 253) return undefined;
+  const labels = host.split(".");
+  if (
+    labels.length < 2 ||
+    !labels.every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) ||
+    !/^[a-z]/.test(labels[labels.length - 1])
+  ) {
+    return undefined;
+  }
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".arpa")
+  ) {
+    return undefined;
+  }
+  const path = tail === "" || tail[0] !== "/" ? `/${tail}` : tail;
+  return `https://${host}${path}`;
+}
+
 export function getConfiguredCatalogLang(): string {
   try {
     if (typeof kino !== "undefined" && kino.config) {
@@ -233,6 +284,27 @@ export const tmoClient = {
       shape: SHAPE_SEARCH_LIST,
       softValidation: true,
       timeoutMs: 7500,
+      maxRetries: 1,
+    });
+  },
+
+  /** GET /api/mangas-index — directorio alfabético A–Z (#, A–Z). */
+  async getMangaIndex(
+    letter = "A",
+    langParam?: string,
+  ): Promise<MangaIndexResponse> {
+    const qs = new URLSearchParams();
+    qs.set("letter", String(letter || "A").slice(0, 2));
+    const lang = langParam ?? getConfiguredCatalogLang();
+    if (lang && lang !== "all") qs.set("lang", lang);
+
+    return executeWithMiddleware<MangaIndexResponse>({
+      operation: "tmo.getMangaIndex",
+      method: "GET",
+      path: `/api/mangas-index?${qs.toString()}`,
+      shape: SHAPE_MANGA_INDEX,
+      softValidation: true,
+      timeoutMs: 8000,
       maxRetries: 1,
     });
   },
@@ -328,6 +400,25 @@ export const tmoClient = {
     });
   },
 
+  /** GET /api/mangas?genre={slug}&per_page=14 — títulos relacionados por género (opcional). */
+  async getRelatedMangas(
+    genreSlug: string,
+    langParam?: string,
+  ): Promise<MangaListItem[]> {
+    if (!genreSlug || !genreSlug.trim()) return [];
+    try {
+      const resp = await tmoClient.getMangas({
+        genre: genreSlug.trim(),
+        lang: langParam,
+        perPage: 12,
+        page: 1,
+      });
+      return Array.isArray(resp.data) ? resp.data : [];
+    } catch {
+      return [];
+    }
+  },
+
   /** GET /api/chapters/{chapterSlug} — páginas/texto e información de navegación del capítulo. */
   async getChapterDetail(chapterSlug: string): Promise<ChapterDetailResponse> {
     return executeWithMiddleware<ChapterDetailResponse>({
@@ -354,6 +445,19 @@ export const tmoClient = {
     });
   },
 
+  /** GET /api/groups/{slug} — ficha detallada de grupo, miembros y proyectos. */
+  async getGroupDetail(slug: string): Promise<GroupDetailResponse> {
+    return executeWithMiddleware<GroupDetailResponse>({
+      operation: "tmo.getGroupDetail",
+      method: "GET",
+      path: `/api/groups/${encodeURIComponent(slug)}`,
+      shape: SHAPE_GROUP_DETAIL,
+      softValidation: true,
+      timeoutMs: 8000,
+      maxRetries: 1,
+    });
+  },
+
   /** GET /api/ranking — clasificación de lectores por nivel y XP. */
   async getRanking(): Promise<RankingResponse> {
     return executeWithMiddleware<RankingResponse>({
@@ -365,6 +469,23 @@ export const tmoClient = {
       timeoutMs: 8000,
       maxRetries: 1,
     });
+  },
+
+  /** GET /api/ranking/uploaders — clasificación de uploaders y grupos (opcional). */
+  async getUploadersRanking(): Promise<UploadersRankingResponse | null> {
+    try {
+      return await executeWithMiddleware<UploadersRankingResponse>({
+        operation: "tmo.getUploadersRanking",
+        method: "GET",
+        path: "/api/ranking/uploaders",
+        shape: SHAPE_UPLOADERS_RANKING,
+        softValidation: true,
+        timeoutMs: 7000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
   },
 
   /** GET /api/comments/highlights — comentarios destacados de la comunidad (opcional). */
@@ -404,6 +525,23 @@ export const tmoClient = {
         shape: SHAPE_NOTIFICATIONS,
         softValidation: true,
         timeoutMs: 6000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  /** GET /api/mangas/{slug}/comments — comentarios de una serie (opcional). */
+  async getMangaComments(slug: string): Promise<ChapterCommentsResponse | null> {
+    try {
+      return await executeWithMiddleware<ChapterCommentsResponse>({
+        operation: "tmo.getMangaComments",
+        method: "GET",
+        path: `/api/mangas/${encodeURIComponent(slug)}/comments`,
+        shape: SHAPE_CHAPTER_COMMENTS,
+        softValidation: true,
+        timeoutMs: 5000,
         maxRetries: 0,
       });
     } catch {

@@ -1,10 +1,11 @@
 /**
- * Fixtures y simulador HTTP determinista de LectorTMO para tests offline y banco de pruebas.
+ * Fixtures y simulador HTTP determinista de LectorOnlineTMO para tests offline y banco de pruebas.
  */
 
 export const MOCK_GENRES = [
   { name: "Romance", slug: "romance", count: 420 },
   { name: "Drama", slug: "drama", count: 380 },
+  { name: "Acción", slug: "accion", count: 340 },
   { name: "Shonen", slug: "shonen", count: 290 },
   { name: "Shoujo", slug: "shoujo", count: 210 },
   { name: "Seinen", slug: "seinen", count: 195 },
@@ -210,6 +211,7 @@ export const MOCK_MANGA_DETAIL = {
     ],
     available_langs: [
       { slug: "solo-leveling-arise", name: "Español", code: "es", flag: "🇪🇸", color: "#c81e3a" },
+      { slug: "solo-leveling-arise-en", name: "English", code: "en", flag: "🇺🇸", color: "#2563eb" },
     ],
     chapters: [
       {
@@ -220,6 +222,8 @@ export const MOCK_MANGA_DETAIL = {
         lang: "es",
         page_count: 4,
         published_at: "2026-12-01",
+        group_credit: "Redice Fansub",
+        translator_credit: "KiraTL",
       },
       {
         number: "179",
@@ -229,6 +233,66 @@ export const MOCK_MANGA_DETAIL = {
         lang: "es",
         page_count: 4,
         published_at: "2026-11-24",
+        group_credit: "Redice Fansub",
+      },
+    ],
+  },
+};
+
+export const MOCK_MANGA_DETAIL_EN = {
+  data: {
+    ...MOCK_MANGA_DETAIL.data,
+    slug: "solo-leveling-arise-en",
+    title: "Solo Leveling: Arise (EN)",
+    lang: "en",
+    chapters: [
+      {
+        number: "180",
+        chapter_type: "chapter",
+        slug: "solo-leveling-arise-en-cap-180",
+        title: "Monarch of Shadows",
+        lang: "en",
+        page_count: 4,
+        published_at: "2026-12-01",
+        group_credit: "Shadow Scan",
+      },
+    ],
+  },
+};
+
+export const MOCK_NULLABLE_MANGA_DETAIL = {
+  data: {
+    slug: "esfuerzo-de-los-profesores",
+    title: "Esfuerzo de los profesores",
+    lang: "es",
+    author: null,
+    artist: null,
+    release_year: null,
+    synopsis: null,
+    cover: "https://lectortmo.online/covers/profesores.webp",
+    type: "Manga",
+    status: "En curso",
+    score: null,
+    views: 1500,
+    source: "TMO",
+    total_chapters: 1,
+    last_updated: "2026-12-03T10:00:00Z",
+    adult: false,
+    genres: [],
+    available_langs: [
+      { slug: "esfuerzo-de-los-profesores", name: "Español", code: "es", flag: "🇪🇸", color: "#c81e3a" },
+    ],
+    chapters: [
+      {
+        number: "1",
+        chapter_type: "chapter",
+        slug: "esfuerzo-de-los-profesores-cap-1",
+        title: null,
+        lang: "es",
+        page_count: 18,
+        published_at: "2026-12-03",
+        group_credit: "Shadow Scan",
+        translator_credit: null,
       },
     ],
   },
@@ -286,6 +350,9 @@ export const MOCK_CHAPTER_DETAIL = {
     page_count: 4,
     views: 14200,
     published_at: "2026-12-01",
+    group_credit: "Redice Fansub",
+    translator_credit: "KiraTL",
+    download_url: "https://lectortmo.online/downloads/solo-180.cbz",
     manga: {
       slug: "solo-leveling-arise",
       title: "Solo Leveling: Arise",
@@ -300,6 +367,30 @@ export const MOCK_CHAPTER_DETAIL = {
   adult: false,
   nav: {
     prev: { number: "179", chapter_type: "chapter", slug: "solo-leveling-arise-cap-179" },
+    next: { number: "181", chapter_type: "chapter", slug: "solo-leveling-arise-cap-181" },
+  },
+  available_langs: [
+    { slug: "solo-leveling-arise-cap-180", name: "Español", code: "es", flag: "🇪🇸", color: "#c81e3a" },
+    { slug: "solo-leveling-arise-en-cap-180", name: "English", code: "en", flag: "🇺🇸", color: "#2563eb" },
+  ],
+};
+
+export const MOCK_CHAPTER_DETAIL_NEXT = {
+  ...MOCK_CHAPTER_DETAIL,
+  data: {
+    ...MOCK_CHAPTER_DETAIL.data,
+    slug: "solo-leveling-arise-cap-181",
+    number: "181",
+    title: "Nuevo amanecer",
+    pages: [
+      "https://lectortmo.online/pages/solo-leveling/181/01.webp",
+      "https://lectortmo.online/pages/solo-leveling/181/02.webp",
+      "https://lectortmo.online/pages/solo-leveling/181/03.webp",
+      "https://lectortmo.online/pages/solo-leveling/181/04.webp",
+    ],
+  },
+  nav: {
+    prev: { number: "180", chapter_type: "chapter", slug: "solo-leveling-arise-cap-180" },
     next: null,
   },
 };
@@ -336,6 +427,24 @@ export const MOCK_NOVEL_CHAPTER_DETAIL = {
   nav: {
     prev: null,
     next: { number: "1", chapter_type: "chapter", slug: "hilos-del-destino-novela-capitulo-1" },
+  },
+};
+
+export const MOCK_NOVEL_CHAPTER_NEXT = {
+  ...MOCK_NOVEL_CHAPTER_DETAIL,
+  data: {
+    ...MOCK_NOVEL_CHAPTER_DETAIL.data,
+    slug: "hilos-del-destino-novela-capitulo-1",
+    number: "1",
+    title: "Capítulo 1: El puente colgante",
+    text_content: [
+      "El viento nocturno sacudía las cadenas del puente cuando Valeria avanzó con la lámpara.",
+      "Al otro lado del abismo, la torre de marfil esperaba en silencio.",
+    ].join("\n\n"),
+  },
+  nav: {
+    prev: { number: "0", chapter_type: "chapter", slug: "hilos-del-destino-novela-capitulo-0-m852" },
+    next: null,
   },
 };
 
@@ -377,7 +486,40 @@ export const MOCK_GROUPS = {
       leader_id: 101,
       member_count: 14,
     },
+    {
+      slug: "shadow-scan",
+      name: "Shadow Scan",
+      description: null,
+      logo: null,
+      banner: null,
+      leader_id: 102,
+      member_count: 5,
+    },
   ],
+};
+
+export const MOCK_GROUP_DETAIL = {
+  data: {
+    slug: "redice-fansub",
+    name: "Redice Fansub",
+    description: "Equipo dedicado a manhwas de acción y fantasía.",
+    logo: "https://lectortmo.online/groups/redice.webp",
+    banner: null,
+    discord: null,
+    twitter: null,
+    website: null,
+    leader_id: 101,
+    member_count: 14,
+    chapters_count: 342,
+    members: [
+      { id: 101, name: "KiraTL", avatar: null, role: "Líder / Traductor" },
+      { id: 103, name: "MinaRed", avatar: null, role: "Cleaner" },
+    ],
+    projects: [
+      MOCK_MANGA_LIST.data[0],
+      MOCK_MANGA_LIST.data[4],
+    ],
+  },
 };
 
 export const MOCK_RANKING = {
@@ -395,6 +537,26 @@ export const MOCK_RANKING = {
     },
   ],
   total_achievements: 50,
+};
+
+export const MOCK_UPLOADERS_RANKING = {
+  users: [
+    {
+      id: 801,
+      name: "KiraUploader",
+      avatar: null,
+      mangas_count: 18,
+      chapters_count: 420,
+      total: 438,
+      vip: { active: true },
+    },
+  ],
+  groups: [
+    {
+      name: "Redice Fansub",
+      chapters_count: 342,
+    },
+  ],
 };
 
 export const MOCK_HIGHLIGHTS = {
@@ -447,6 +609,21 @@ export const MOCK_CHAPTER_COMMENTS = {
       author_vip: false,
       score: 14,
       created_at: "2026-12-02T11:00:00Z",
+    },
+  ],
+};
+
+export const MOCK_MANGA_COMMENTS = {
+  data: [
+    {
+      id: 401,
+      author: "DiegoR",
+      author_avatar: null,
+      body: "Una de las mejores adaptaciones de acción en el catálogo.",
+      pinned: false,
+      author_vip: true,
+      score: 21,
+      created_at: "2026-12-03T09:30:00Z",
     },
   ],
 };
@@ -509,6 +686,21 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
       return jsonResponse({ data: filtered });
     }
 
+    if (path === "/api/mangas-index") {
+      const letter = (parsed.searchParams.get("letter") || "A").toUpperCase();
+      const entries =
+        letter === "S"
+          ? [{ slug: "solo-leveling-arise", title: "Solo Leveling: Arise" }]
+          : letter === "F"
+            ? [{ slug: "frieren-mas-alla-del-viaje", title: "Frieren: Más allá del viaje" }]
+            : [
+                { slug: "solo-leveling-arise", title: "Solo Leveling: Arise" },
+                { slug: "frieren-mas-alla-del-viaje", title: "Frieren: Más allá del viaje" },
+                { slug: "hilos-del-destino-novela", title: "Hilos del Destino (Novela)" },
+              ];
+      return jsonResponse({ data: entries, count: entries.length, letter });
+    }
+
     if (path === "/api/genres") {
       return jsonResponse(MOCK_GENRES);
     }
@@ -522,7 +714,76 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
         };
         return jsonResponse(drifted);
       }
+      const pageNum = Math.max(1, Number(parsed.searchParams.get("page") || "1") || 1);
+      const order = parsed.searchParams.get("order") || "views_today";
+      if (scenario === "next_page_error_once" && pageNum === 2) {
+        const errKey = "err_page_2";
+        const errCount = (attempts.get(errKey) || 0) + 1;
+        attempts.set(errKey, errCount);
+        if (errCount === 1) {
+          return new Response(JSON.stringify({ message: "Error temporal al cargar página 2" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      if (scenario === "multi_page_catalog" || scenario === "next_page_error_once") {
+        const lastPage = 7;
+        const perPage = 12;
+        const pageItems = Array.from({ length: perPage }, (_, idx) => {
+          // Simula un ítem solapado entre página 1 y 2 en tendencias para probar deduplicación
+          if (pageNum === 2 && idx === 0) {
+            return {
+              ...MOCK_MANGA_LIST.data[0],
+              slug: `${order}-p1-item-11`,
+              title: `${order} Manga P1-11`,
+              cover: `https://lectortmo.online/covers/${order}-1-11.webp`,
+              type: "Manhwa",
+              total_chapters: 50,
+              adult: false,
+            };
+          }
+          const num = idx + 1;
+          return {
+            slug: `${order}-p${pageNum}-item-${num}`,
+            lang: "es",
+            title: `${order} Manga P${pageNum}-${num}`,
+            cover: `https://lectortmo.online/covers/${order}-${pageNum}-${num}.webp`,
+            type: num % 3 === 0 ? "Manga" : "Manhwa",
+            synopsis: "Sinopsis breve.",
+            status: "En curso",
+            score: 8.9,
+            views: 100000 - pageNum * 1000 - num,
+            views_today: 5000 - pageNum * 100 - num,
+            views_week: 20000 - pageNum * 200 - num,
+            views_month: 80000 - pageNum * 500 - num,
+            total_chapters: 40 + num,
+            last_updated: "2026-12-01T14:20:00Z",
+            demography: "Shounen",
+            adult: false,
+          };
+        });
+        return jsonResponse({
+          data: pageItems,
+          links: {
+            first: `https://lectortmo.online/api/mangas?order=${order}&page=1`,
+            last: `https://lectortmo.online/api/mangas?order=${order}&page=${lastPage}`,
+            prev: pageNum > 1 ? `https://lectortmo.online/api/mangas?order=${order}&page=${pageNum - 1}` : null,
+            next: pageNum < lastPage ? `https://lectortmo.online/api/mangas?order=${order}&page=${pageNum + 1}` : null,
+          },
+          meta: {
+            current_page: pageNum,
+            from: (pageNum - 1) * perPage + 1,
+            last_page: lastPage,
+            path: "https://lectortmo.online/api/mangas",
+            per_page: perPage,
+            to: pageNum * perPage,
+            total: lastPage * perPage,
+          },
+        });
+      }
       const q = (parsed.searchParams.get("q") || parsed.searchParams.get("search") || "").toLowerCase();
+      const genre = (parsed.searchParams.get("genre") || "").toLowerCase();
       if (q) {
         const filtered = MOCK_MANGA_LIST.data.filter(
           (m) => m.title.toLowerCase().includes(q) || m.slug.toLowerCase().includes(q),
@@ -533,11 +794,28 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
           meta: { ...MOCK_MANGA_LIST.meta, total: filtered.length, last_page: 1 },
         });
       }
+      if (genre === "accion" || genre === "romance") {
+        const subset =
+          genre === "romance"
+            ? [MOCK_MANGA_LIST.data[2], MOCK_MANGA_LIST.data[1]]
+            : [MOCK_MANGA_LIST.data[1], MOCK_MANGA_LIST.data[3]];
+        return jsonResponse({
+          ...MOCK_MANGA_LIST,
+          data: subset,
+          meta: { ...MOCK_MANGA_LIST.meta, total: subset.length, last_page: 1 },
+        });
+      }
       return jsonResponse(MOCK_MANGA_LIST);
     }
 
     if (path === "/api/chapters/latest" || path === "/api/latest-chapters") {
       const type = (parsed.searchParams.get("type") || "all").toLowerCase();
+      if (scenario === "latest_mixed_novels") {
+        return jsonResponse({
+          ...MOCK_LATEST_CHAPTERS,
+          data: MOCK_LATEST_CHAPTERS.data,
+        });
+      }
       const items =
         type === "all"
           ? MOCK_LATEST_CHAPTERS.data
@@ -570,9 +848,21 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
     if (path.endsWith("/reviews")) {
       return jsonResponse({ count: 42, average: 9.4, data: [] });
     }
+    if (path.startsWith("/api/mangas/") && path.endsWith("/comments")) {
+      if (path.includes("esfuerzo-de-los-profesores")) {
+        return jsonResponse({ data: [] });
+      }
+      return jsonResponse(MOCK_MANGA_COMMENTS);
+    }
 
     if (path === "/api/mangas/hilos-del-destino-novela") {
       return jsonResponse(MOCK_NOVEL_DETAIL);
+    }
+    if (path === "/api/mangas/esfuerzo-de-los-profesores") {
+      return jsonResponse(MOCK_NULLABLE_MANGA_DETAIL);
+    }
+    if (path === "/api/mangas/solo-leveling-arise-en") {
+      return jsonResponse(MOCK_MANGA_DETAIL_EN);
     }
 
     if (path.startsWith("/api/mangas/")) {
@@ -585,6 +875,14 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
 
     if (path === "/api/chapters/hilos-del-destino-novela-capitulo-0-m852") {
       return jsonResponse(MOCK_NOVEL_CHAPTER_DETAIL);
+    }
+
+    if (path === "/api/chapters/hilos-del-destino-novela-capitulo-1") {
+      return jsonResponse(MOCK_NOVEL_CHAPTER_NEXT);
+    }
+
+    if (path === "/api/chapters/solo-leveling-arise-cap-181") {
+      return jsonResponse(MOCK_CHAPTER_DETAIL_NEXT);
     }
 
     if (path === "/api/chapters/mi-esposa-es-una-chica-magica-capitulo-0") {
@@ -600,6 +898,14 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
 
     if (path === "/api/groups") {
       return jsonResponse(MOCK_GROUPS);
+    }
+
+    if (path.startsWith("/api/groups/")) {
+      return jsonResponse(MOCK_GROUP_DETAIL);
+    }
+
+    if (path === "/api/ranking/uploaders") {
+      return jsonResponse(MOCK_UPLOADERS_RANKING);
     }
 
     if (path === "/api/ranking") {

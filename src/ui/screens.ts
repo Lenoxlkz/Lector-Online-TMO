@@ -1,20 +1,18 @@
 /**
- * Pantallas de Kino (apiVersion 14 + enhancements 20/22) para LectorTMO:
- *  - "main" (Portada): Explorar con búsqueda, filtros en BottomSheet, Seguir leyendo, Últimos capítulos y Comunidad.
- *  - "detail" (Ficha): Portada, sinopsis, idiomas, lista de capítulos paginada, botón Leer/Continuar y Compartir.
- *  - "reader" (Lector): Modo cascada vertical (SingleChildScrollView + zoom + onScroll) y modo páginas RTL/LTR (pages + progress: "bar"), con guardado en kino.progress.
- *
- * Respeta estrictamente:
- *  - Una sola barra compacta (mergeWithKinoBar: true, dense: true) con salida real en cada ruta.
- *  - Presupuesto <= 600 nodos por pantalla.
- *  - Escalas cerradas de diseño y reglas de foco de TV (canRequestFocus).
- *  - Imágenes HTTPS con headers { Referer, User-Agent } (y HTTP solo si kino.screen.httpImages === true).
+ * Pantallas de Kino (apiVersion 14 + enhancements 20/22) para LectorOnlineTMO:
+ *  - "main" (Portada): Explorar con búsqueda, filtros + Índice A–Z en BottomSheet, Seguir leyendo,
+ *    Últimos capítulos y Comunidad (novedades, destacados, grupos interactivos y rankings Lectores/Uploaders).
+ *  - "detail" (Ficha): Portada, sinopsis, idiomas alternativos (available_langs), géneros navegables,
+ *    lista de capítulos paginada con créditos de scan, comentarios, relacionados y Compartir.
+ *  - "reader" (Lector): Cascada vertical, modo páginas RTL/LTR y modo Novela, con créditos,
+ *    cambio de idioma, descarga externa validada, comentarios y guardado exacto en kino.progress.
  */
 
 import {
   GenreOption,
   getConfiguredCatalogLang,
   isAdultEnabled,
+  isValidPublicHttpsUrl,
   LatestChapterType,
   MangaOrder,
   normalizeMediaUrl,
@@ -35,22 +33,46 @@ import {
   ChapterCommentItem,
   ChapterDetailResponse,
   CommentHighlightItem,
+  GroupDetail,
   GroupItem,
   LatestChapterItem,
   ListStatsResponse,
   MangaDetailResponse,
+  MangaIndexItem,
   MangaListItem,
   NotificationItem,
   RankingUser,
   ReactionsResponse,
-  ReadChaptersResponse,
   ReviewsResponse,
+  UploadersRankingGroup,
+  UploadersRankingUser,
 } from "../types/api";
+import {
+  buildShortKinoKey,
+  compactAzItems,
+  compactChapterResponse,
+  compactGroupDetail,
+  compactMangaDetail,
+  compactMangaItem,
+  computeCatalogWindow,
+  countTotalReactions,
+  extractNovelParagraphs,
+  extractReadSlugs,
+  filterLatestByType,
+  formatCreditLine,
+  INDEX_LETTERS,
+  MAX_STORED_CATALOG_ITEMS,
+  MAX_VISIBLE_CATALOG_CARDS,
+  mergeCatalogItems,
+  resolveEffectiveReaderMode,
+  resolveHasNextPage,
+} from "./helpers";
 import { buildShareButton, buildShareSheet, handleShareEvent } from "./share";
 
 const PAGE_SLICE_SIZE = 40;
 const CHAPTER_SLICE_SIZE = 35;
 const NOVEL_PARAGRAPHS_PER_SLICE = 24;
+const AZ_PAGE_SIZE = 10;
 
 const ORDER_OPTIONS: Array<{ value: MangaOrder; labelEs: string; labelEn: string }> = [
   { value: "views_today", labelEs: "Tendencias hoy", labelEn: "Trending today" },
@@ -78,54 +100,6 @@ const LANG_OPTIONS: Array<{ value: string; labelEs: string; labelEn: string }> =
   { value: "en", labelEs: "Inglés", labelEn: "English" },
   { value: "all", labelEs: "Todos", labelEn: "All" },
 ];
-
-function extractNovelParagraphs(raw: string | null | undefined): string[] {
-  if (!raw || typeof raw !== "string") return [];
-  const cleaned = raw
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"');
-  let parts = cleaned
-    .split(/\r?\n\s*\r?\n/)
-    .map((p) => p.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-  if (parts.length <= 1 && cleaned.includes("\n")) {
-    parts = cleaned
-      .split(/\r?\n/)
-      .map((p) => p.replace(/\s+/g, " ").trim())
-      .filter(Boolean);
-  }
-  return parts;
-}
-
-function countTotalReactions(reactions: ReactionsResponse | null | undefined): number {
-  if (!reactions || !reactions.reactions || Array.isArray(reactions.reactions)) return 0;
-  if (typeof reactions.reactions !== "object") return 0;
-  let total = 0;
-  for (const val of Object.values(reactions.reactions)) {
-    if (typeof val === "number" && Number.isFinite(val)) total += val;
-  }
-  return total;
-}
-
-function extractReadSlugs(resp: ReadChaptersResponse | null | undefined): string[] {
-  if (!resp || !Array.isArray(resp.data)) return [];
-  const out: string[] = [];
-  for (const entry of resp.data) {
-    if (typeof entry === "string" && entry.trim()) {
-      out.push(entry.trim());
-    } else if (entry && typeof entry === "object") {
-      const s = entry.chapter_slug || entry.slug || entry.number;
-      if (typeof s === "string" && s.trim()) out.push(s.trim());
-    }
-  }
-  return out;
-}
 
 interface ProgressResume {
   cap?: string;
@@ -167,10 +141,11 @@ function safeImageProps(
   };
 }
 
-function getDefaultReaderMode(): "strip" | "paged" {
+function getConfiguredReaderMode(): string {
   try {
     if (typeof kino !== "undefined" && kino.config) {
-      return kino.config.get("readerMode") === "paged" ? "paged" : "strip";
+      const val = kino.config.get("readerMode");
+      if (val === "paged" || val === "strip" || val === "auto") return val;
     }
   } catch {
     /* noop */
@@ -353,13 +328,14 @@ function buildCompactAppBar(
 }
 
 function buildCoverFallback(title: string): Record<string, unknown> {
-  const initials = String(title || "TMO")
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0] || "")
-    .join("")
-    .toUpperCase() || "TMO";
+  const initials =
+    String(title || "TMO")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] || "")
+      .join("")
+      .toUpperCase() || "TMO";
   return {
     type: "Stack",
     color: "surfaceVariant",
@@ -374,15 +350,35 @@ function buildCoverFallback(title: string): Record<string, unknown> {
   };
 }
 
-function buildMangaCard(item: MangaListItem): Record<string, unknown> {
+function buildCardCoverFallback(title: string): Record<string, unknown> {
+  const initials =
+    String(title || "TMO")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] || "")
+      .join("")
+      .toUpperCase() || "TMO";
+  return {
+    type: "Text",
+    text: initials,
+    style: "h3",
+    color: "muted",
+    textAlign: "center",
+  };
+}
+
+function buildMangaCard(
+  item: MangaListItem,
+  keyPrefix = "card",
+): Record<string, unknown> {
   return {
     type: "Card",
-    key: `card_${sanitizeKinoId(item.slug)}`,
+    key: `${keyPrefix}_${sanitizeKinoId(item.slug)}`,
     flush: true,
     radius: "medium",
     span: { compact: 6, medium: 4, expanded: 3 },
     onTap: {
-      ui: [{ show: "main_loading" }, { hide: "main_catalog" }],
       event: "openManga",
       arg: item.slug,
     },
@@ -392,7 +388,7 @@ function buildMangaCard(item: MangaListItem): Record<string, unknown> {
         aspect: "2:3",
         fit: "cover",
         alt: item.title,
-        fallback: buildCoverFallback(item.title),
+        fallback: buildCardCoverFallback(item.title),
       }),
       {
         type: "Column",
@@ -433,6 +429,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
   const cfRequired = state.cfRequired === true;
   const errorMsg = typeof state.errorMsg === "string" ? state.errorMsg : "";
   const hasNext = state.hasNext === true;
+  const azLetter = typeof state.azLetter === "string" && state.azLetter ? state.azLetter : "A";
 
   const orderLabel =
     ORDER_OPTIONS.find((o) => o.value === order) || ORDER_OPTIONS[0];
@@ -464,7 +461,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
     },
   });
 
-  // Fila de filtros compacta (abre BottomSheets)
+  // Fila de filtros compacta (abre BottomSheets + Directorio A–Z)
   children.push({
     type: "Row",
     wrap: true,
@@ -496,6 +493,18 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
         labelText: langLabel.labelEs,
         labelTextEn: langLabel.labelEn,
         onPressed: { ui: [{ open: "sheet_lang" }] },
+      },
+      {
+        type: "TextButton",
+        key: "btn_az_index",
+        icon: "list",
+        radius: "full",
+        labelText: "Índice A–Z",
+        labelTextEn: "A–Z Index",
+        onPressed: {
+          event: "openAzIndex",
+          arg: azLetter,
+        },
       },
     ],
   });
@@ -557,7 +566,6 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
               flush: true,
               radius: "medium",
               onTap: {
-                ui: [{ show: "main_loading" }, { hide: "main_catalog" }],
                 event: entry.resume?.chapterSlug ? "resumeReading" : "openManga",
                 arg: entry.id,
               },
@@ -606,7 +614,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
     );
   }
 
-  // Esqueleto de carga (se muestra de inmediato con ui local mientras llega la red)
+  // Esqueleto de carga (se muestra solo al cambiar filtros/búsqueda/recarga, nunca al paginar)
   children.push({
     type: "Column",
     key: "main_loading",
@@ -617,7 +625,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
         type: "GridView",
         columns: { compact: 2, medium: 3, expanded: 4 },
         gap: 12,
-        children: [0, 1, 2, 3].map((i) => ({
+        children: [0, 1].map((i) => ({
           type: "Column",
           key: `sk_main_${i}`,
           gap: 8,
@@ -630,16 +638,50 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
     ],
   });
 
-  // Rejilla de catálogo principal (máx 12 ítems por página para respetar 600 nodos)
+  // Rejilla de catálogo principal (ventana deslizante de máx 60 tarjetas para respetar 600 nodos)
   const catalogChildren: Record<string, unknown>[] = [];
   if (items.length > 0) {
+    const windowInfo = computeCatalogWindow(
+      items.length,
+      Number(state.catalogOffset) || 0,
+      MAX_VISIBLE_CATALOG_CARDS,
+    );
+    const visibleItems = items.slice(windowInfo.start, windowInfo.end);
+
+    if (windowInfo.hasPrev) {
+      catalogChildren.push({
+        type: "TextButton",
+        key: "btn_catalog_prev",
+        icon: "arrow_back",
+        labelText: `Ver anteriores (${windowInfo.start})`,
+        labelTextEn: `Show previous (${windowInfo.start})`,
+        onPressed: {
+          event: "shiftCatalogWindow",
+          arg: "-12",
+        },
+      });
+    }
+
     catalogChildren.push({
       type: "Row",
       wrap: true,
       gap: 12,
-      children: items.slice(0, 12).map(buildMangaCard),
+      children: visibleItems.map((item) => buildMangaCard(item, "card")),
     });
-    if (hasNext) {
+
+    if (windowInfo.hasNextWindow) {
+      catalogChildren.push({
+        type: "TextButton",
+        key: "btn_catalog_next_window",
+        icon: "arrow_forward",
+        labelText: `Ver siguientes cargados (${items.length - windowInfo.end})`,
+        labelTextEn: `Show next loaded (${items.length - windowInfo.end})`,
+        onPressed: {
+          event: "shiftCatalogWindow",
+          arg: "12",
+        },
+      });
+    } else if (hasNext) {
       catalogChildren.push({
         type: "ElevatedButton",
         key: "btn_next_page",
@@ -647,7 +689,6 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
         labelText: "Cargar más mangas",
         labelTextEn: "Load more manga",
         onPressed: {
-          ui: [{ show: "main_loading" }, { hide: "main_catalog" }],
           event: "nextPage",
         },
       });
@@ -686,8 +727,12 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
 }
 
 function buildLatestTab(state: Record<string, unknown>): Record<string, unknown> {
-  const latest = Array.isArray(state.latest) ? (state.latest as LatestChapterItem[]) : [];
+  const rawLatest = Array.isArray(state.latest) ? (state.latest as LatestChapterItem[]) : [];
   const latestType = (state.latestType as LatestChapterType) || "all";
+  const latest = filterLatestByType(rawLatest, latestType, isAdultEnabled());
+  const latestError = typeof state.latestError === "string" ? state.latestError : "";
+  const activeTypeOpt =
+    LATEST_TYPE_OPTIONS.find((opt) => opt.value === latestType) || LATEST_TYPE_OPTIONS[0];
 
   const typeChips: Record<string, unknown> = {
     type: "Row",
@@ -700,43 +745,100 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
       labelText: opt.labelEs,
       labelTextEn: opt.labelEn,
       onPressed: {
+        ui: [{ show: "latest_loading" }, { hide: "latest_list" }],
         event: "setLatestType",
         arg: opt.value,
       },
     })),
   };
 
-  if (latest.length === 0) {
-    return {
-      type: "SingleChildScrollView",
-      key: "tab_latest_scroll",
-      children: [
-        {
-          type: "Column",
-          padding: 16,
-          gap: 12,
-          children: [
-            typeChips,
-            {
-              type: "emptyState",
-              icon: "schedule",
-              title: "Capítulos recientes",
-              titleEn: "Latest chapters",
-              text: "No hay capítulos recientes para este filtro o aún no se han cargado.",
-              textEn: "No recent chapters for this filter or not loaded yet.",
-            },
-            {
-              type: "ElevatedButton",
-              key: "btn_load_latest",
-              icon: "refresh",
-              labelText: "Cargar recientes",
-              labelTextEn: "Load latest",
-              onPressed: "loadLatest",
-            },
-          ],
+  const loadingBox: Record<string, unknown> = {
+    type: "Column",
+    key: "latest_loading",
+    hidden: true,
+    gap: 8,
+    children: [0, 1, 2, 3].map((i) => ({
+      type: "Skeleton",
+      key: `sk_lat_${i}`,
+      shape: "block",
+      height: 64,
+    })),
+  };
+
+  const listChildren: Record<string, unknown>[] = [];
+  if (latestError) {
+    listChildren.push({
+      type: "MaterialBanner",
+      key: "lat_err_banner",
+      role: "error",
+      text: latestError,
+      action: {
+        label: "Reintentar",
+        labelEn: "Retry",
+        onTap: {
+          ui: [{ show: "latest_loading" }, { hide: "latest_list" }],
+          event: "loadLatest",
         },
-      ],
-    };
+      },
+    });
+  }
+
+  if (latest.length === 0) {
+    listChildren.push(
+      {
+        type: "emptyState",
+        icon: "schedule",
+        title: `Capítulos recientes · ${activeTypeOpt.labelEs}`,
+        titleEn: `Latest chapters · ${activeTypeOpt.labelEn}`,
+        text: "No hay capítulos recientes para este filtro o aún no se han cargado.",
+        textEn: "No recent chapters for this filter or not loaded yet.",
+      },
+      {
+        type: "ElevatedButton",
+        key: "btn_load_latest",
+        icon: "refresh",
+        labelText: "Cargar recientes",
+        labelTextEn: "Load latest",
+        onPressed: {
+          ui: [{ show: "latest_loading" }, { hide: "latest_list" }],
+          event: "loadLatest",
+        },
+      },
+    );
+  } else {
+    if (latestType !== "all") {
+      listChildren.push({
+        type: "Text",
+        text: `Mostrando: ${activeTypeOpt.labelEs} (${latest.length}) · Toca un título para abrir su ficha`,
+        textEn: `Showing: ${activeTypeOpt.labelEn} (${latest.length}) · Tap a title to open its details`,
+        style: "caption",
+        color: "muted",
+        canRequestFocus: true,
+      });
+    }
+    latest.slice(0, 14).forEach((ch, idx) => {
+      listChildren.push({
+        type: "ListTile",
+        key: buildShortKinoKey("lat", ch.slug || ch.chapter_slug, `${idx}_${ch.chapter}`),
+        dense: true,
+        title: ch.title,
+        subtitle: `${ch.type ? `${ch.type} · ` : ""}Último: Cap. ${ch.chapter}${ch.published_at ? ` · ${ch.published_at}` : ""}`,
+        subtitleEn: `${ch.type ? `${ch.type} · ` : ""}Latest: Ch. ${ch.chapter}${ch.published_at ? ` · ${ch.published_at}` : ""}`,
+        leading: safeImageProps(ch.cover, {
+          type: "Image",
+          width: 48,
+          aspect: "2:3",
+          fit: "cover",
+          alt: ch.title,
+          fallback: buildCoverFallback(ch.title),
+        }),
+        trailing: { type: "Icon", name: "arrow_forward" },
+        onTap: {
+          event: "openManga",
+          arg: ch.slug,
+        },
+      });
+    });
   }
 
   return {
@@ -746,30 +848,17 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
       {
         type: "Column",
         padding: 16,
-        gap: 8,
+        gap: 12,
         children: [
           typeChips,
-          ...latest.slice(0, 14).map((ch, idx) => ({
-            type: "ListTile",
-            key: `lat_${idx}_${sanitizeKinoId(ch.chapter_slug)}`,
-            dense: true,
-            title: ch.title,
-            subtitle: `${ch.type ? `${ch.type} · ` : ""}Cap. ${ch.chapter} · ${ch.published_at || ""}`,
-            subtitleEn: `${ch.type ? `${ch.type} · ` : ""}Ch. ${ch.chapter} · ${ch.published_at || ""}`,
-            leading: safeImageProps(ch.cover, {
-              type: "Image",
-              width: 48,
-              aspect: "2:3",
-              fit: "cover",
-              alt: ch.title,
-              fallback: buildCoverFallback(ch.title),
-            }),
-            trailing: { type: "Icon", name: "arrow_forward" },
-            onTap: {
-              event: "openChapter",
-              arg: ch.chapter_slug,
-            },
-          })),
+          loadingBox,
+          {
+            type: "Column",
+            key: "latest_list",
+            hidden: false,
+            gap: 8,
+            children: listChildren,
+          },
         ],
       },
     ],
@@ -779,6 +868,14 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
 function buildCommunityTab(state: Record<string, unknown>): Record<string, unknown> {
   const groups = Array.isArray(state.groups) ? (state.groups as GroupItem[]) : [];
   const ranking = Array.isArray(state.ranking) ? (state.ranking as RankingUser[]) : [];
+  const uploaderUsers = Array.isArray(state.uploaderUsers)
+    ? (state.uploaderUsers as UploadersRankingUser[])
+    : [];
+  const uploaderGroups = Array.isArray(state.uploaderGroups)
+    ? (state.uploaderGroups as UploadersRankingGroup[])
+    : [];
+  const rankingTab: "readers" | "uploaders" =
+    state.rankingTab === "uploaders" ? "uploaders" : "readers";
   const highlights = Array.isArray(state.highlights)
     ? (state.highlights as CommentHighlightItem[])
     : [];
@@ -790,6 +887,7 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
   const hasAny =
     groups.length > 0 ||
     ranking.length > 0 ||
+    uploaderUsers.length > 0 ||
     highlights.length > 0 ||
     notifications.length > 0;
 
@@ -800,8 +898,8 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
         icon: "star",
         title: "Comunidad LectorOnlineTMO",
         titleEn: "LectorOnlineTMO Community",
-        text: "Descubre novedades, comentarios destacados, grupos de scanlation y el top de lectores.",
-        textEn: "Discover updates, highlighted comments, scanlation groups, and top readers.",
+        text: "Descubre novedades, comentarios destacados, grupos de scanlation y rankings.",
+        textEn: "Discover updates, highlighted comments, scanlation groups, and rankings.",
       },
       {
         type: "ElevatedButton",
@@ -918,10 +1016,13 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
           type: "ListTile",
           key: `grp_${sanitizeKinoId(g.slug)}`,
           dense: true,
-          canRequestFocus: true,
           title: g.name,
-          subtitle: `${g.member_count || 0} miembros`,
-          subtitleEn: `${g.member_count || 0} members`,
+          subtitle: g.description
+            ? `${g.member_count || 0} miembros · ${g.description.slice(0, 60)}`
+            : `${g.member_count || 0} miembros`,
+          subtitleEn: g.description
+            ? `${g.member_count || 0} members · ${g.description.slice(0, 60)}`
+            : `${g.member_count || 0} members`,
           leading: {
             type: "CircleAvatar",
             text: g.name.slice(0, 2).toUpperCase(),
@@ -929,29 +1030,89 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
               ? { image: normalizeMediaUrl(g.logo, canUseHttpImages()) }
               : {}),
           },
+          trailing: { type: "Icon", name: "arrow_forward" },
+          onTap: {
+            event: "openGroup",
+            arg: g.slug,
+          },
         });
       });
     }
 
-    if (ranking.length > 0) {
+    if (ranking.length > 0 || uploaderUsers.length > 0) {
       kids.push({
-        type: "Text",
-        text: "Ranking de lectores",
-        textEn: "Reader ranking",
-        style: "h4",
+        type: "Row",
+        wrap: true,
+        gap: 8,
+        children: [
+          {
+            type: rankingTab === "readers" ? "ElevatedButton" : "TextButton",
+            key: "btn_rank_readers",
+            icon: "star",
+            radius: "full",
+            labelText: "Lectores XP",
+            labelTextEn: "Readers XP",
+            onPressed: { event: "setRankingTab", arg: "readers" },
+          },
+          {
+            type: rankingTab === "uploaders" ? "ElevatedButton" : "TextButton",
+            key: "btn_rank_uploaders",
+            icon: "upload",
+            radius: "full",
+            labelText: "Uploaders",
+            labelTextEn: "Uploaders",
+            onPressed: { event: "setRankingTab", arg: "uploaders" },
+          },
+        ],
       });
-      ranking.slice(0, 5).forEach((u) => {
-        kids.push({
-          type: "ListTile",
-          key: `rnk_${u.id}`,
-          dense: true,
-          canRequestFocus: true,
-          title: `#${u.position} ${u.name}`,
-          subtitle: `Nivel ${u.level} · ${u.xp} XP`,
-          subtitleEn: `Level ${u.level} · ${u.xp} XP`,
-          trailing: { type: "Badge", text: u.title || `Nv. ${u.level}` },
+
+      if (rankingTab === "uploaders" && (uploaderUsers.length > 0 || uploaderGroups.length > 0)) {
+        uploaderUsers.slice(0, 5).forEach((u, idx) => {
+          kids.push({
+            type: "ListTile",
+            key: `up_u_${u.id}`,
+            dense: true,
+            canRequestFocus: true,
+            title: `#${idx + 1} ${u.name}`,
+            subtitle: `${u.mangas_count} series · ${u.chapters_count} capítulos`,
+            subtitleEn: `${u.mangas_count} titles · ${u.chapters_count} chapters`,
+            trailing: { type: "Badge", text: `${u.total} aportes` },
+          });
         });
-      });
+        if (uploaderGroups.length > 0) {
+          kids.push({
+            type: "Text",
+            text: "Grupos más activos",
+            textEn: "Top uploader groups",
+            style: "h5",
+          });
+          uploaderGroups.slice(0, 4).forEach((ug, idx) => {
+            kids.push({
+              type: "ListTile",
+              key: `up_g_${idx}`,
+              dense: true,
+              canRequestFocus: true,
+              title: ug.name,
+              subtitle: `${ug.chapters_count} capítulos publicados`,
+              subtitleEn: `${ug.chapters_count} published chapters`,
+              trailing: { type: "Badge", text: `${ug.chapters_count}` },
+            });
+          });
+        }
+      } else {
+        ranking.slice(0, 5).forEach((u) => {
+          kids.push({
+            type: "ListTile",
+            key: `rnk_${u.id}`,
+            dense: true,
+            canRequestFocus: true,
+            title: `#${u.position} ${u.name}`,
+            subtitle: `Nivel ${u.level} · ${u.xp} XP`,
+            subtitleEn: `Level ${u.level} · ${u.xp} XP`,
+            trailing: { type: "Badge", text: u.title || `Nv. ${u.level}` },
+          });
+        });
+      }
     }
   }
 
@@ -989,6 +1150,104 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
         g.slug.toLowerCase().includes(gq)),
   );
 
+  // Asegura que +18 siga accesible sin buscar cuando showAdult === true
+  let shownGenres = filteredGenres.slice(0, 18);
+  if (showAdult && !gq && !shownGenres.some((g) => g.slug === "18")) {
+    const adultGenre = filteredGenres.find((g) => g.slug === "18");
+    if (adultGenre) {
+      shownGenres = [shownGenres[0], adultGenre, ...shownGenres.slice(1, 17)].filter(Boolean);
+    }
+  }
+
+  const azLetter = typeof state.azLetter === "string" && state.azLetter ? state.azLetter : "A";
+  const azItems = Array.isArray(state.azItems) ? (state.azItems as MangaIndexItem[]) : [];
+  const azCount = typeof state.azCount === "number" ? state.azCount : azItems.length;
+  const azPage = typeof state.azPage === "number" ? state.azPage : 0;
+  const azStart = azPage * AZ_PAGE_SIZE;
+  const azVisible = azItems.slice(azStart, azStart + AZ_PAGE_SIZE);
+
+  const azChildren: Record<string, unknown>[] = [
+    {
+      type: "Row",
+      wrap: true,
+      gap: 8,
+      children: INDEX_LETTERS.map((l) => ({
+        type: l === azLetter ? "ElevatedButton" : "TextButton",
+        key: `az_let_${l === "#" ? "num" : l}`,
+        radius: "full",
+        labelText: l,
+        labelTextEn: l,
+        onPressed: { event: "loadAzLetter", arg: l },
+      })),
+    },
+    {
+      type: "Text",
+      text: `Letra ${azLetter} · ${azCount} títulos`,
+      textEn: `Letter ${azLetter} · ${azCount} titles`,
+      style: "caption",
+      color: "muted",
+    },
+  ];
+
+  if (azVisible.length === 0) {
+    azChildren.push({
+      type: "Text",
+      text: "Elige una letra arriba para listar títulos alfabéticamente.",
+      textEn: "Pick a letter above to list titles alphabetically.",
+      style: "p",
+      color: "muted",
+    });
+  } else {
+    azVisible.forEach((it, idx) => {
+      azChildren.push({
+        type: "ListTile",
+        key: `az_it_${azStart + idx}_${sanitizeKinoId(it.slug)}`,
+        dense: true,
+        title: it.title || it.slug,
+        trailing: { type: "Icon", name: "arrow_forward" },
+        onTap: {
+          ui: [{ close: "sheet_az_index" }],
+          event: "openManga",
+          arg: it.slug,
+        },
+      });
+    });
+
+    if (azItems.length > AZ_PAGE_SIZE) {
+      azChildren.push({
+        type: "Row",
+        gap: 8,
+        mainAxisAlignment: "spaceBetween",
+        children: [
+          ...(azPage > 0
+            ? [
+                {
+                  type: "TextButton",
+                  key: "btn_az_prev",
+                  icon: "arrow_back",
+                  labelText: "Anteriores",
+                  labelTextEn: "Previous",
+                  onPressed: { event: "setAzPage", arg: String(azPage - 1) },
+                },
+              ]
+            : [{ type: "Spacer" }]),
+          ...(azStart + AZ_PAGE_SIZE < azItems.length
+            ? [
+                {
+                  type: "TextButton",
+                  key: "btn_az_next",
+                  icon: "arrow_forward",
+                  labelText: "Siguientes",
+                  labelTextEn: "Next",
+                  onPressed: { event: "setAzPage", arg: String(azPage + 1) },
+                },
+              ]
+            : []),
+        ],
+      });
+    }
+  }
+
   return [
     {
       type: "BottomSheet",
@@ -1024,7 +1283,7 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
           labelTextEn: "Search genre",
           onChanged: "filterGenreQuery",
         },
-        ...filteredGenres.slice(0, 14).map((g) => ({
+        ...shownGenres.map((g) => ({
           type: "ListTile",
           key: `gen_${g.slug || "all"}`,
           dense: true,
@@ -1037,6 +1296,17 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
             arg: g.slug,
           },
         })),
+        ...(filteredGenres.length > shownGenres.length
+          ? [
+              {
+                type: "Text",
+                text: `Mostrando ${shownGenres.length} de ${filteredGenres.length}. Escribe arriba para buscar otro género.`,
+                textEn: `Showing ${shownGenres.length} of ${filteredGenres.length}. Type above to search more.`,
+                style: "caption",
+                color: "muted",
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -1058,7 +1328,113 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
         },
       })),
     },
+    {
+      type: "BottomSheet",
+      key: "sheet_az_index",
+      title: "Directorio A–Z",
+      titleEn: "A–Z Directory",
+      children: azChildren,
+    },
   ];
+}
+
+function buildGroupDetailSheet(state: Record<string, unknown>): Record<string, unknown> {
+  const group = state.groupDetail as GroupDetail | null | undefined;
+  if (!group) {
+    return {
+      type: "BottomSheet",
+      key: "sheet_group_detail",
+      title: "Grupo de traducción",
+      titleEn: "Scanlation group",
+      children: [
+        {
+          type: "Text",
+          text: "Selecciona un grupo para ver sus miembros y proyectos.",
+          textEn: "Select a group to view its members and projects.",
+          style: "p",
+          color: "muted",
+        },
+      ],
+    };
+  }
+
+  const children: Record<string, unknown>[] = [
+    {
+      type: "Row",
+      wrap: true,
+      gap: 8,
+      children: [
+        { type: "Badge", text: `${group.member_count || 0} miembros`, color: "primary" },
+        { type: "Badge", text: `${group.chapters_count || 0} capítulos` },
+      ],
+    },
+  ];
+
+  if (group.description) {
+    children.push({
+      type: "Text",
+      text: group.description,
+      style: "p",
+      canRequestFocus: true,
+    });
+  }
+
+  if (Array.isArray(group.members) && group.members.length > 0) {
+    const staffNames = group.members
+      .slice(0, 5)
+      .map((m) => (m.role ? `${m.name} (${m.role})` : m.name))
+      .join(" · ");
+    children.push({
+      type: "Text",
+      text: `Equipo: ${staffNames}`,
+      textEn: `Staff: ${staffNames}`,
+      style: "caption",
+      color: "muted",
+      canRequestFocus: true,
+    });
+  }
+
+  const projects = Array.isArray(group.projects) ? group.projects : [];
+  if (projects.length > 0) {
+    children.push({
+      type: "Text",
+      text: `Proyectos (${projects.length})`,
+      textEn: `Projects (${projects.length})`,
+      style: "h5",
+    });
+    projects.slice(0, 6).forEach((p, idx) => {
+      children.push({
+        type: "ListTile",
+        key: `grp_proj_${idx}_${sanitizeKinoId(p.slug)}`,
+        dense: true,
+        title: p.title || p.slug,
+        subtitle: `${p.type || "Manga"} · ${p.total_chapters || 0} caps`,
+        subtitleEn: `${p.type || "Manga"} · ${p.total_chapters || 0} ch`,
+        trailing: { type: "Icon", name: "arrow_forward" },
+        onTap: {
+          ui: [{ close: "sheet_group_detail" }],
+          event: "openManga",
+          arg: p.slug,
+        },
+      });
+    });
+  } else {
+    children.push({
+      type: "Text",
+      text: "Sin proyectos públicos listados.",
+      textEn: "No public projects listed.",
+      style: "caption",
+      color: "muted",
+    });
+  }
+
+  return {
+    type: "BottomSheet",
+    key: "sheet_group_detail",
+    title: group.name,
+    titleEn: group.name,
+    children,
+  };
 }
 
 function resolveTabKey(tab: unknown): "explore" | "latest" | "community" {
@@ -1099,6 +1475,7 @@ function renderMainScreen(state: Record<string, unknown>): Record<string, unknow
       children: [
         { ...scrollNode, flex: 1 },
         ...buildFilterSheets(state),
+        buildGroupDetailSheet(state),
         buildShareSheet(shareTarget, inputs),
       ],
     },
@@ -1122,6 +1499,12 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
   const listStats = state.detailStats as ListStatsResponse | null | undefined;
   const reviews = state.detailReviews as ReviewsResponse | null | undefined;
   const reactions = state.detailReactions as ReactionsResponse | null | undefined;
+  const mangaComments = Array.isArray(state.detailComments)
+    ? (state.detailComments as ChapterCommentItem[])
+    : [];
+  const related = Array.isArray(state.detailRelated)
+    ? (state.detailRelated as MangaListItem[])
+    : [];
   const readSlugs = new Set(
     Array.isArray(state.detailReadSlugs) ? (state.detailReadSlugs as string[]) : [],
   );
@@ -1157,6 +1540,8 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
     resume?.chapterSlug || (chapters.length > 0 ? chapters[chapters.length - 1].slug : null);
   const isNovelTitle = String(detail.type || "").toLowerCase().includes("novela");
   const totalReactions = countTotalReactions(reactions);
+  const availableLangs = Array.isArray(detail.available_langs) ? detail.available_langs : [];
+  const genres = Array.isArray(detail.genres) ? detail.genres : [];
 
   const statBadges: Record<string, unknown>[] = [];
   if (listStats?.counts) {
@@ -1276,6 +1661,52 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
     },
   ];
 
+  // Selector rápido de idioma si la serie tiene versiones en múltiples idiomas
+  const switchableLangs = availableLangs.filter((l) => Boolean(l.slug));
+  if (switchableLangs.length > 1) {
+    kids.push({
+      type: "Row",
+      wrap: true,
+      gap: 8,
+      children: switchableLangs.map((l) => {
+        const isCurrent = l.slug === detail.slug || l.code === detail.lang;
+        const langSlug = l.slug || detail.slug;
+        return {
+          type: isCurrent ? "ElevatedButton" : "TextButton",
+          key: `dlang_${sanitizeKinoId(langSlug)}`,
+          icon: "language",
+          radius: "full",
+          labelText: l.name || l.code.toUpperCase(),
+          labelTextEn: l.name || l.code.toUpperCase(),
+          onPressed: {
+            event: "openManga",
+            arg: langSlug,
+          },
+        };
+      }),
+    });
+  }
+
+  // Géneros clicables para filtrar directamente en Explorar
+  if (genres.length > 0) {
+    kids.push({
+      type: "Row",
+      wrap: true,
+      gap: 8,
+      children: genres.slice(0, 8).map((g) => ({
+        type: "TextButton",
+        key: `dgen_${sanitizeKinoId(g.slug)}`,
+        radius: "full",
+        labelText: g.name,
+        labelTextEn: g.name,
+        onPressed: {
+          event: "browseGenre",
+          arg: g.slug,
+        },
+      })),
+    });
+  }
+
   if (detail.synopsis) {
     kids.push({
       type: "Card",
@@ -1319,14 +1750,15 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
       const countTextEn = isNovelTitle
         ? "Novel"
         : `${ch.page_count || "?"} pages`;
+      const credit = formatCreditLine(ch.group_credit, ch.translator_credit);
       kids.push({
         type: "ListTile",
         key: `ch_${sanitizeKinoId(ch.slug)}`,
         dense: true,
         title: `Capítulo ${ch.number}${ch.title ? ` — ${ch.title}` : ""}`,
         titleEn: `Chapter ${ch.number}${ch.title ? ` — ${ch.title}` : ""}`,
-        subtitle: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countText}${isRead ? " · Leído" : ""}`,
-        subtitleEn: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countTextEn}${isRead ? " · Read" : ""}`,
+        subtitle: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countText}${credit ? ` · ${credit}` : ""}${isRead ? " · Leído" : ""}`,
+        subtitleEn: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countTextEn}${credit ? ` · ${credit}` : ""}${isRead ? " · Read" : ""}`,
         trailing: { type: "Icon", name: isRead ? "check" : "arrow_forward" },
         onTap: {
           event: "openChapter",
@@ -1370,6 +1802,109 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
     }
   }
 
+  // Relacionados por género
+  if (related.length > 0) {
+    kids.push(
+      {
+        type: "Text",
+        text: "Títulos relacionados",
+        textEn: "Related titles",
+        style: "h4",
+      },
+      {
+        type: "SingleChildScrollView",
+        key: "detail_related_rail",
+        direction: "horizontal",
+        children: [
+          {
+            type: "Row",
+            gap: 12,
+            children: related.slice(0, 6).map((rel) => ({
+              type: "Card",
+              key: `rel_${sanitizeKinoId(rel.slug)}`,
+              width: 120,
+              flush: true,
+              radius: "medium",
+              onTap: {
+                event: "openManga",
+                arg: rel.slug,
+              },
+              children: [
+                safeImageProps(rel.cover, {
+                  type: "Image",
+                  aspect: "2:3",
+                  fit: "cover",
+                  alt: rel.title,
+                  fallback: buildCoverFallback(rel.title),
+                }),
+                {
+                  type: "Column",
+                  padding: 8,
+                  gap: 4,
+                  children: [
+                    {
+                      type: "Text",
+                      text: rel.title || rel.slug,
+                      style: "label",
+                      maxLines: 2,
+                    },
+                    {
+                      type: "Text",
+                      text: `${rel.type || "Manga"} · ${rel.total_chapters || 0} caps`,
+                      textEn: `${rel.type || "Manga"} · ${rel.total_chapters || 0} ch`,
+                      style: "caption",
+                      color: "muted",
+                      maxLines: 1,
+                    },
+                  ],
+                },
+              ],
+            })),
+          },
+        ],
+      },
+    );
+  }
+
+  // Comentarios de la serie
+  if (mangaComments.length > 0) {
+    kids.push({
+      type: "Text",
+      text: `Comentarios de la serie (${mangaComments.length})`,
+      textEn: `Series comments (${mangaComments.length})`,
+      style: "h4",
+    });
+    mangaComments.slice(0, 3).forEach((c) => {
+      kids.push({
+        type: "Card",
+        key: `m_cmt_${c.id}`,
+        variant: "outlined",
+        canRequestFocus: true,
+        padding: 12,
+        children: [
+          {
+            type: "Column",
+            gap: 4,
+            children: [
+              {
+                type: "Text",
+                text: `${c.author}${c.pinned ? " · Fijado" : ""}`,
+                textEn: `${c.author}${c.pinned ? " · Pinned" : ""}`,
+                style: "label",
+              },
+              {
+                type: "Text",
+                text: c.body.slice(0, 220),
+                style: "p",
+                maxLines: 4,
+              },
+            ],
+          },
+        ],
+      });
+    });
+  }
+
   return {
     type: "Scaffold",
     appBar: buildCompactAppBar(detail.title, detail.title, false, [
@@ -1400,10 +1935,6 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
 
 function renderReaderScreen(state: Record<string, unknown>): Record<string, unknown> {
   const chapter = state.chapter as ChapterDetailResponse | undefined;
-  const mode: "strip" | "paged" =
-    state.readerMode === "paged" || state.readerMode === "strip"
-      ? state.readerMode
-      : getDefaultReaderMode();
   const rtl = typeof state.rtl === "boolean" ? state.rtl : getDefaultRtl();
   const sliceIndex = typeof state.pageSlice === "number" ? state.pageSlice : 0;
   const chapterComments = Array.isArray(state.chapterComments)
@@ -1439,6 +1970,12 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
   const allPages = Array.isArray(d.pages) ? d.pages : [];
   const novelParagraphs = allPages.length === 0 ? extractNovelParagraphs(d.text_content) : [];
   const isNovel = allPages.length === 0 && novelParagraphs.length > 0;
+  const mode = resolveEffectiveReaderMode({
+    isNovel,
+    sessionMode: state.readerMode,
+    configuredMode: getConfiguredReaderMode(),
+    apiReaderType: d.reader_type,
+  });
 
   const start = sliceIndex * (isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE);
   const slicePages = allPages.slice(start, start + PAGE_SLICE_SIZE);
@@ -1480,6 +2017,9 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
 
   const totalUnits = isNovel ? novelParagraphs.length : allPages.length;
   const unitSize = isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE;
+  const scaffoldKey = buildShortKinoKey("rd_sc", d.slug, sliceIndex);
+  const topAnchorKey = buildShortKinoKey("rd_top", d.slug, sliceIndex);
+  const pagesKey = buildShortKinoKey("rd_pg", d.slug, sliceIndex);
 
   const navFooter: Record<string, unknown> = {
     type: "Row",
@@ -1491,7 +2031,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
         ? [
             {
               type: "TextButton",
-              key: "btn_prev_chap",
+              key: buildShortKinoKey("rd_prev", d.slug, sliceIndex),
               icon: "arrow_back",
               labelText: `Cap. ${chapter.nav.prev.number}`,
               labelTextEn: `Ch. ${chapter.nav.prev.number}`,
@@ -1503,7 +2043,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
         ? [
             {
               type: "ElevatedButton",
-              key: "btn_next_slice",
+              key: buildShortKinoKey("rd_slc", d.slug, sliceIndex),
               labelText: isNovel
                 ? `Parte ${sliceIndex + 2}`
                 : `Págs ${start + unitSize + 1}–${Math.min(totalUnits, start + unitSize * 2)}`,
@@ -1518,7 +2058,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
         ? [
             {
               type: "ElevatedButton",
-              key: "btn_next_chap",
+              key: buildShortKinoKey("rd_next", d.slug, sliceIndex),
               icon: "arrow_forward",
               labelText: `Cap. ${chapter.nav.next.number}`,
               labelTextEn: `Ch. ${chapter.nav.next.number}`,
@@ -1528,6 +2068,74 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
         : []),
     ],
   };
+
+  // Créditos del scan, idiomas disponibles y enlace externo si existe `download_url` válido
+  const chapterCredit = formatCreditLine(d.group_credit, d.translator_credit);
+  const safeDownloadUrl = isValidPublicHttpsUrl(d.download_url);
+  const chLangs = Array.isArray(chapter.available_langs)
+    ? chapter.available_langs.filter((l) => Boolean(l.slug))
+    : [];
+
+  const metaFooterKids: Record<string, unknown>[] = [];
+  if (chapterCredit) {
+    metaFooterKids.push({
+      type: "Text",
+      text: `Traducción: ${chapterCredit}`,
+      textEn: `Scanlation: ${chapterCredit}`,
+      style: "caption",
+      color: "muted",
+      canRequestFocus: true,
+    });
+  }
+  if (chLangs.length > 1) {
+    metaFooterKids.push({
+      type: "Row",
+      wrap: true,
+      gap: 8,
+      children: chLangs.map((l) => {
+        const isCurrent = l.slug === d.slug || l.code === d.lang;
+        const targetSlug = l.slug || d.slug;
+        return {
+          type: isCurrent ? "ElevatedButton" : "TextButton",
+          key: buildShortKinoKey("chl", targetSlug, sliceIndex),
+          icon: "language",
+          radius: "full",
+          labelText: l.name || l.code.toUpperCase(),
+          labelTextEn: l.name || l.code.toUpperCase(),
+          onPressed: { event: "openChapter", arg: targetSlug },
+        };
+      }),
+    });
+  }
+  if (safeDownloadUrl) {
+    metaFooterKids.push({
+      type: "TextButton",
+      key: buildShortKinoKey("rd_dl", d.slug, sliceIndex),
+      icon: "download",
+      labelText: "Descarga externa",
+      labelTextEn: "External download",
+      onPressed: {
+        go: {
+          url: {
+            href: safeDownloadUrl,
+            title: `Cap. ${d.number}`,
+          },
+        },
+      },
+    });
+  }
+
+  const metaFooter: Record<string, unknown>[] =
+    metaFooterKids.length > 0
+      ? [
+          {
+            type: "Column",
+            padding: 12,
+            gap: 8,
+            children: metaFooterKids,
+          },
+        ]
+      : [];
 
   const commentsBlock: Record<string, unknown>[] =
     showComments && chapterComments.length > 0
@@ -1571,10 +2179,11 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
   if (isNovel) {
     return {
       type: "Scaffold",
+      key: scaffoldKey,
       appBar: buildCompactAppBar(titleText, titleEn, false, actions),
       body: {
         type: "SingleChildScrollView",
-        key: `reader_novel_${sanitizeKinoId(d.slug)}_${sliceIndex}`,
+        key: buildShortKinoKey("rd_nv", d.slug, sliceIndex),
         flex: 1,
         onScroll: "readerScrolled",
         children: [
@@ -1585,10 +2194,11 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
             children: [
               {
                 type: "Card",
-                key: `novel_hdr_${sanitizeKinoId(d.slug)}`,
+                key: topAnchorKey,
                 variant: "outlined",
-                canRequestFocus: true,
+                autofocus: true,
                 padding: 12,
+                onTap: { ui: [{ focus: topAnchorKey }] },
                 children: [
                   {
                     type: "Column",
@@ -1620,12 +2230,13 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
               },
               ...sliceParagraphs.map((para, idx) => ({
                 type: "Text",
-                key: `np_${sliceIndex}_${idx}`,
+                key: buildShortKinoKey("np", d.slug, `${sliceIndex}_${idx}`),
                 text: para,
                 style: "p",
                 canRequestFocus: true,
               })),
               navFooter,
+              ...metaFooter,
               ...commentsBlock,
             ],
           },
@@ -1639,16 +2250,33 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
     const alreadyReported = reportedSlug === d.slug;
     return {
       type: "Scaffold",
+      key: scaffoldKey,
       appBar: buildCompactAppBar(titleText, titleEn, false, actions),
       body: {
         type: "SingleChildScrollView",
-        key: "reader_empty_scroll",
+        key: buildShortKinoKey("rd_em", d.slug, sliceIndex),
         children: [
           {
             type: "Column",
             padding: 16,
             gap: 12,
             children: [
+              {
+                type: "Card",
+                key: topAnchorKey,
+                variant: "outlined",
+                autofocus: true,
+                padding: 12,
+                onTap: { ui: [{ focus: topAnchorKey }] },
+                children: [
+                  {
+                    type: "Text",
+                    text: `Cap. ${d.number}${d.title ? ` — ${d.title}` : ""}`,
+                    textEn: `Ch. ${d.number}${d.title ? ` — ${d.title}` : ""}`,
+                    style: "label",
+                  },
+                ],
+              },
               {
                 type: "emptyState",
                 icon: "warning",
@@ -1675,6 +2303,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
                     },
                   },
               navFooter,
+              ...metaFooter,
               ...commentsBlock,
             ],
           },
@@ -1691,18 +2320,19 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
       children: [
         {
           type: "pages",
-          key: `reader_pages_${sanitizeKinoId(d.slug)}_${sliceIndex}`,
+          key: pagesKey,
           flex: 1,
           reverse: rtl,
           progress: "bar",
           onPageChanged: "readerPageChanged",
           children: slicePages.map((url, i) => ({
             type: "SingleChildScrollView",
-            key: `pz_${sliceIndex}_${i}`,
+            key: buildShortKinoKey("pz", d.slug, `${sliceIndex}_${i}`),
             zoom: true,
             children: [
               safeImageProps(url, {
                 type: "Image",
+                key: buildShortKinoKey("pi", d.slug, `${sliceIndex}_${i}`),
                 fit: "width",
                 aspect: "2:3",
                 alt: `Página ${start + i + 1}`,
@@ -1724,7 +2354,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
   } else {
     readerBody = {
       type: "SingleChildScrollView",
-      key: `reader_strip_${sanitizeKinoId(d.slug)}_${sliceIndex}`,
+      key: buildShortKinoKey("rd_st", d.slug, sliceIndex),
       flex: 1,
       zoom: true,
       onScroll: "readerScrolled",
@@ -1734,10 +2364,34 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
           crossAxisAlignment: "center",
           gap: 4,
           children: [
+            {
+              type: "Card",
+              key: topAnchorKey,
+              variant: "outlined",
+              autofocus: true,
+              padding: 8,
+              onTap: { ui: [{ focus: topAnchorKey }] },
+              children: [
+                {
+                  type: "Row",
+                  gap: 8,
+                  children: [
+                    { type: "Badge", text: `Cap. ${d.number}`, color: "primary" },
+                    {
+                      type: "Text",
+                      text: `Pág. ${start + 1}–${start + slicePages.length} de ${allPages.length}`,
+                      textEn: `Pages ${start + 1}–${start + slicePages.length} of ${allPages.length}`,
+                      style: "caption",
+                      color: "muted",
+                    },
+                  ],
+                },
+              ],
+            },
             ...slicePages.map((url, i) =>
               safeImageProps(url, {
                 type: "Image",
-                key: `sp_${sliceIndex}_${i}`,
+                key: buildShortKinoKey("sp", d.slug, `${sliceIndex}_${i}`),
                 fit: "width",
                 aspect: "2:3",
                 alt: `Página ${start + i + 1}`,
@@ -1752,6 +2406,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
               }),
             ),
             navFooter,
+            ...metaFooter,
             ...commentsBlock,
           ],
         },
@@ -1761,6 +2416,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
 
   return {
     type: "Scaffold",
+    key: scaffoldKey,
     appBar: buildCompactAppBar(titleText, titleEn, false, actions),
     body: readerBody,
   };
@@ -1784,7 +2440,7 @@ async function loadMainCatalog(
   state: Record<string, unknown>,
   page = 1,
   options: { useQuickSearch?: boolean } = {},
-): Promise<{ statePatch: Record<string, unknown>; toast?: string }> {
+): Promise<{ statePatch: Record<string, unknown>; firstAddedSlug: string | null; toast?: string }> {
   const order = (state.order as MangaOrder) || "views_today";
   const lang = (state.lang as string) || getConfiguredCatalogLang();
   const genre = (state.genre as string) || "";
@@ -1792,6 +2448,8 @@ async function loadMainCatalog(
 
   const shouldUseQuickSearch =
     Boolean(options.useQuickSearch && q && !genre && page === 1);
+  const isAppend = page > 1;
+  const shouldLoadExtras = !isAppend;
 
   const [catalogResult, reading, genresResult] = await Promise.allSettled([
     shouldUseQuickSearch
@@ -1804,10 +2462,10 @@ async function loadMainCatalog(
           perPage: 12,
           search: q || undefined,
         }),
-    listReadingProgress(),
-    Array.isArray(state.genresList) && state.genresList.length > 0
-      ? Promise.resolve(state.genresList as GenreOption[])
-      : tmoClient.getGenres(lang),
+    shouldLoadExtras ? listReadingProgress() : Promise.resolve(null),
+    shouldLoadExtras && !(Array.isArray(state.genresList) && state.genresList.length > 0)
+      ? tmoClient.getGenres(lang)
+      : Promise.resolve(null),
   ]);
 
   if (catalogResult.status === "rejected") {
@@ -1815,10 +2473,9 @@ async function loadMainCatalog(
   }
 
   const rawResp = catalogResult.value;
-  const respMeta =
-    "meta" in rawResp ? (rawResp.meta as { current_page?: number; last_page?: number } | undefined) : undefined;
   let rawItems = rawResp.data || [];
-  let hasNext = (respMeta?.current_page || 1) < (respMeta?.last_page || 1);
+  let effectivePage = page;
+  let hasNext = shouldUseQuickSearch ? false : resolveHasNextPage(rawResp, effectivePage);
 
   // Si quickSearch vino vacío en página 1, intenta búsqueda paginada en /api/mangas?q=...
   if (shouldUseQuickSearch && rawItems.length === 0) {
@@ -1830,34 +2487,64 @@ async function loadMainCatalog(
       search: q,
     });
     rawItems = fallbackList.data || [];
-    hasNext = (fallbackList.meta?.current_page || 1) < (fallbackList.meta?.last_page || 1);
+    hasNext = resolveHasNextPage(fallbackList, 1);
   }
 
   const showAdult = isAdultEnabled();
-  const filtered = rawItems.filter((m) => showAdult || !m.adult);
-  const prevItems = page > 1 && Array.isArray(state.items) ? (state.items as MangaListItem[]) : [];
-  const merged = page > 1 ? [...prevItems, ...filtered] : filtered;
+  const prevItems = isAppend && Array.isArray(state.items) ? (state.items as MangaListItem[]) : [];
+  let filtered = rawItems.filter((m) => showAdult || !m.adult);
+  let merged = mergeCatalogItems(prevItems, filtered, isAppend, MAX_STORED_CATALOG_ITEMS);
+
+  // Si al paginar todos los resultados de una página eran +18 ocultos o repetidos y hay más páginas, avanza hasta 2 páginas extra
+  let extraAttempts = 0;
+  while (isAppend && merged.addedCount === 0 && hasNext && extraAttempts < 2) {
+    extraAttempts++;
+    effectivePage += 1;
+    const nextResp = await tmoClient.getMangas({
+      order: q && order === "views_today" ? "date" : order,
+      genre: genre || undefined,
+      lang,
+      page: effectivePage,
+      perPage: 12,
+      search: q || undefined,
+    });
+    const nextFiltered = (nextResp.data || []).filter((m) => showAdult || !m.adult);
+    hasNext = resolveHasNextPage(nextResp, effectivePage);
+    merged = mergeCatalogItems(prevItems, [...filtered, ...nextFiltered], true, MAX_STORED_CATALOG_ITEMS);
+    filtered = [...filtered, ...nextFiltered];
+  }
+
+  const nextOffset = isAppend
+    ? Math.max(0, merged.items.length - MAX_VISIBLE_CATALOG_CARDS)
+    : 0;
 
   return {
+    firstAddedSlug: merged.firstAddedSlug,
     statePatch: {
       loaded: true,
       cfRequired: false,
       errorMsg: "",
-      page,
-      items: merged.slice(0, 24),
+      page: effectivePage,
+      catalogOffset: nextOffset,
+      items: merged.items,
       hasNext,
-      reading: reading.status === "fulfilled" ? reading.value : [],
-      ...(genresResult.status === "fulfilled" ? { genresList: genresResult.value } : {}),
+      ...(shouldLoadExtras && reading.status === "fulfilled" && reading.value
+        ? { reading: reading.value }
+        : {}),
+      ...(shouldLoadExtras && genresResult.status === "fulfilled" && genresResult.value
+        ? { genresList: genresResult.value }
+        : {}),
     },
   };
 }
 
 async function fetchMangaExtras(slug: string): Promise<Record<string, unknown>> {
-  const [statsRes, reviewsRes, reactionsRes, readRes] = await Promise.allSettled([
+  const [statsRes, reviewsRes, reactionsRes, readRes, commentsRes] = await Promise.allSettled([
     tmoClient.getMangaListStats(slug),
     tmoClient.getMangaReviews(slug),
     tmoClient.getMangaReactions(slug),
     tmoClient.getMangaReadChapters(slug),
+    tmoClient.getMangaComments(slug),
   ]);
   return {
     detailStats: statsRes.status === "fulfilled" ? statsRes.value : null,
@@ -1865,28 +2552,95 @@ async function fetchMangaExtras(slug: string): Promise<Record<string, unknown>> 
     detailReactions: reactionsRes.status === "fulfilled" ? reactionsRes.value : null,
     detailReadSlugs:
       readRes.status === "fulfilled" ? extractReadSlugs(readRes.value) : [],
+    detailComments:
+      commentsRes.status === "fulfilled" && commentsRes.value
+        ? (commentsRes.value.data || []).slice(0, 5)
+        : [],
+  };
+}
+
+async function loadMangaDetailBundle(
+  slug: string,
+  state: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const [detailResp, resume, extras] = await Promise.all([
+    tmoClient.getMangaDetail(slug),
+    getMangaProgress(slug),
+    fetchMangaExtras(slug),
+  ]);
+  void tmoClient.trackView("manga", slug);
+
+  const compactedDetail = compactMangaDetail(detailResp.data);
+  const primaryGenre = compactedDetail.genres[0]?.slug || "";
+  const lang = compactedDetail.lang || (state.lang as string) || getConfiguredCatalogLang();
+  const showAdult = isAdultEnabled();
+  const relatedRaw = primaryGenre
+    ? await tmoClient.getRelatedMangas(primaryGenre, lang)
+    : [];
+  const related = relatedRaw
+    .filter((m) => m.slug !== slug && (showAdult || !m.adult))
+    .slice(0, 6)
+    .map(compactMangaItem);
+
+  return {
+    detail: compactedDetail,
+    detailResume: resume,
+    detailRelated: related,
+    chapPage: 0,
+    ...extras,
   };
 }
 
 async function fetchCommunityBundle(lang: string): Promise<Record<string, unknown>> {
-  const [groupsRes, rankingRes, highlightsRes, notificationsRes] = await Promise.allSettled([
-    tmoClient.getGroups(),
-    tmoClient.getRanking(),
-    tmoClient.getCommentHighlights({ tab: "top", limit: 6, lang }),
-    tmoClient.getNotifications(),
-  ]);
+  const [groupsRes, rankingRes, uploadersRes, highlightsRes, notificationsRes] =
+    await Promise.allSettled([
+      tmoClient.getGroups(),
+      tmoClient.getRanking(),
+      tmoClient.getUploadersRanking(),
+      tmoClient.getCommentHighlights({ tab: "top", limit: 6, lang }),
+      tmoClient.getNotifications(),
+    ]);
+  const uploadersVal =
+    uploadersRes.status === "fulfilled" && uploadersRes.value ? uploadersRes.value : null;
   return {
-    groups: groupsRes.status === "fulfilled" ? groupsRes.value.data || [] : [],
-    ranking: rankingRes.status === "fulfilled" ? rankingRes.value.data || [] : [],
+    groups: groupsRes.status === "fulfilled" ? (groupsRes.value.data || []).slice(0, 10) : [],
+    ranking: rankingRes.status === "fulfilled" ? (rankingRes.value.data || []).slice(0, 10) : [],
+    uploaderUsers: uploadersVal ? (uploadersVal.users || []).slice(0, 10) : [],
+    uploaderGroups: uploadersVal ? (uploadersVal.groups || []).slice(0, 6) : [],
     highlights:
       highlightsRes.status === "fulfilled" && highlightsRes.value
-        ? highlightsRes.value.data || []
+        ? (highlightsRes.value.data || []).slice(0, 6)
         : [],
     notifications:
       notificationsRes.status === "fulfilled" && notificationsRes.value
-        ? notificationsRes.value.data || []
+        ? (notificationsRes.value.data || []).slice(0, 6)
         : [],
   };
+}
+
+async function fetchLatestForType(
+  lang: string,
+  latestType: LatestChapterType,
+): Promise<LatestChapterItem[]> {
+  const showAdult = isAdultEnabled();
+  const latest = await tmoClient.getLatestChapters({
+    lang,
+    type: latestType,
+    page: 1,
+    perPage: 24,
+  });
+  let filtered = filterLatestByType(latest.data || [], latestType, showAdult);
+  // Si lang === "all" y el endpoint filtró vacío por idioma ausente, reintenta con "es"
+  if (filtered.length === 0 && latestType !== "all" && lang === "all") {
+    const esRetry = await tmoClient.getLatestChapters({
+      lang: "es",
+      type: latestType,
+      page: 1,
+      perPage: 24,
+    });
+    filtered = filterLatestByType(esRetry.data || [], latestType, showAdult);
+  }
+  return filtered.slice(0, 20);
 }
 
 export const screenEvent = withExportMiddleware(
@@ -1902,11 +2656,13 @@ export const screenEvent = withExportMiddleware(
     };
     const state = (ev?.state ?? context?.state ?? {}) as Record<string, unknown>;
     const installed = (ev?.installed ?? context?.installed ?? {}) as Record<string, boolean>;
-    const routeObj = ev?.route ?? (context?.route as {
-      name?: string;
-      args?: Record<string, unknown>;
-      params?: Record<string, unknown>;
-    });
+    const routeObj =
+      ev?.route ??
+      (context?.route as {
+        name?: string;
+        args?: Record<string, unknown>;
+        params?: Record<string, unknown>;
+      });
     const routeArgs = (routeObj?.args ?? routeObj?.params) as Record<string, unknown> | undefined;
 
     try {
@@ -1936,19 +2692,11 @@ export const screenEvent = withExportMiddleware(
               : null;
 
         if (deepSlug) {
-          const [detailResp, resume, extras] = await Promise.all([
-            tmoClient.getMangaDetail(deepSlug),
-            getMangaProgress(deepSlug),
-            fetchMangaExtras(deepSlug),
-          ]);
-          void tmoClient.trackView("manga", deepSlug);
+          const detailBundle = await loadMangaDetailBundle(deepSlug, state);
           return {
             state: {
               loaded: true,
-              detail: detailResp.data,
-              detailResume: resume,
-              chapPage: 0,
-              ...extras,
+              ...detailBundle,
             },
             route: { push: "detail", params: { slug: deepSlug } },
           };
@@ -1961,25 +2709,26 @@ export const screenEvent = withExportMiddleware(
         };
       }
 
-      // 3. Cambio de pestañas en NavigationBar
+      // 3. Cambio de pestañas en NavigationBar y Comunidad
       if (name === "switchTab") {
         const nextTab = resolveTabKey(event.value);
         const lang = (state.lang as string) || getConfiguredCatalogLang();
+        const latestType = (state.latestType as LatestChapterType) || "all";
         const patch: Record<string, unknown> = { tab: nextTab };
         if (nextTab === "latest" && !Array.isArray(state.latest)) {
-          const latest = await tmoClient.getLatestChapters({
-            lang,
-            type: (state.latestType as LatestChapterType) || "all",
-            page: 1,
-            perPage: 24,
-          });
-          const showAdult = isAdultEnabled();
-          patch.latest = (latest.data || []).filter((c) => showAdult || !c.adult);
+          patch.latest = await fetchLatestForType(lang, latestType);
+          patch.latestType = latestType;
+          patch.latestError = "";
         }
         if (nextTab === "community" && !Array.isArray(state.groups)) {
           Object.assign(patch, await fetchCommunityBundle(lang));
         }
-        return { state: patch };
+        return {
+          state: patch,
+          ...(nextTab === "latest"
+            ? { ui: [{ hide: "latest_loading" }, { show: "latest_list" }] }
+            : {}),
+        };
       }
 
       if (name === "loadLatest" || name === "setLatestType") {
@@ -1987,18 +2736,16 @@ export const screenEvent = withExportMiddleware(
           name === "setLatestType"
             ? ((String(event.arg || "all") as LatestChapterType) || "all")
             : ((state.latestType as LatestChapterType) || "all");
-        const latest = await tmoClient.getLatestChapters({
-          lang: (state.lang as string) || getConfiguredCatalogLang(),
-          type: latestType,
-          page: 1,
-          perPage: 24,
-        });
-        const showAdult = isAdultEnabled();
+        const lang = (state.lang as string) || getConfiguredCatalogLang();
+        const filteredLatest = await fetchLatestForType(lang, latestType);
         return {
           state: {
+            tab: "latest",
             latestType,
-            latest: (latest.data || []).filter((c) => showAdult || !c.adult),
+            latest: filteredLatest,
+            latestError: "",
           },
+          ui: [{ hide: "latest_loading" }, { show: "latest_list" }],
         };
       }
 
@@ -2009,7 +2756,46 @@ export const screenEvent = withExportMiddleware(
         };
       }
 
-      // 4. Búsqueda y filtros
+      if (name === "setRankingTab") {
+        const rankingTab = event.arg === "uploaders" ? "uploaders" : "readers";
+        return { state: { rankingTab } };
+      }
+
+      if (name === "openGroup") {
+        const groupSlug = String(event.arg || "").trim();
+        if (!groupSlug) return null;
+        const resp = await tmoClient.getGroupDetail(groupSlug);
+        return {
+          state: {
+            groupDetail: compactGroupDetail(resp.data, isAdultEnabled()),
+          },
+          ui: [{ open: "sheet_group_detail" }],
+        };
+      }
+
+      // 4. Búsqueda, filtros e Índice A–Z
+      if (name === "openAzIndex" || name === "loadAzLetter") {
+        const letter = String(event.arg || state.azLetter || "A").slice(0, 2);
+        const lang = (state.lang as string) || getConfiguredCatalogLang();
+        const indexResp = await tmoClient.getMangaIndex(letter, lang);
+        return {
+          state: {
+            azLetter: indexResp.letter || letter,
+            azItems: compactAzItems(indexResp.data || []),
+            azCount:
+              typeof indexResp.count === "number"
+                ? indexResp.count
+                : (indexResp.data || []).length,
+            azPage: 0,
+          },
+          ...(name === "openAzIndex" ? { ui: [{ open: "sheet_az_index" }] } : {}),
+        };
+      }
+
+      if (name === "setAzPage") {
+        return { state: { azPage: Math.max(0, Number(event.arg) || 0) } };
+      }
+
       if (name === "search" || name === "reload") {
         const nextQuery =
           name === "search" && typeof event.value === "string"
@@ -2049,12 +2835,45 @@ export const screenEvent = withExportMiddleware(
         };
       }
 
+      if (name === "browseGenre") {
+        const genreSlug = String(event.arg || "").trim();
+        const nextState = { ...state, tab: "explore", genre: genreSlug, q: "" };
+        const loaded = await loadMainCatalog(nextState, 1);
+        return {
+          state: {
+            tab: "explore",
+            genre: genreSlug,
+            q: "",
+            ...loaded.statePatch,
+          },
+          route: { pop: true },
+        };
+      }
+
       if (name === "nextPage") {
         const nextPageNum = (typeof state.page === "number" ? state.page : 1) + 1;
         const loaded = await loadMainCatalog(state, nextPageNum);
+        const device = ev?.device ?? context?.device ?? "phone";
+        const firstNewKey = loaded.firstAddedSlug
+          ? `card_${sanitizeKinoId(loaded.firstAddedSlug)}`
+          : null;
         return {
           state: loaded.statePatch,
-          ui: [{ hide: "main_loading" }, { show: "main_catalog" }],
+          ...(device === "tv" && firstNewKey ? { focus: firstNewKey } : {}),
+        };
+      }
+
+      if (name === "shiftCatalogWindow") {
+        const items = Array.isArray(state.items) ? (state.items as MangaListItem[]) : [];
+        const delta = Number(event.arg) || 0;
+        const currentOffset = Number(state.catalogOffset) || 0;
+        const nextWin = computeCatalogWindow(
+          items.length,
+          currentOffset + delta,
+          MAX_VISIBLE_CATALOG_CARDS,
+        );
+        return {
+          state: { catalogOffset: nextWin.start },
         };
       }
 
@@ -2125,25 +2944,28 @@ export const screenEvent = withExportMiddleware(
         };
       }
 
-      // 6. Abrir ficha de manga o reanudar lectura
+      // 6. Abrir ficha de manga/novela o reanudar lectura
       if (name === "openManga") {
         const slug = String(event.arg || "");
         if (!slug) return null;
-        const [detailResp, resume, extras] = await Promise.all([
-          tmoClient.getMangaDetail(slug),
-          getMangaProgress(slug),
-          fetchMangaExtras(slug),
-        ]);
-        void tmoClient.trackView("manga", slug);
+        const detailBundle = await loadMangaDetailBundle(slug, state);
+        const isAlreadyDetail = routeObj?.name === "detail";
+        const isLatestTab = resolveTabKey(state.tab) === "latest";
         return {
           state: {
-            detail: detailResp.data,
-            detailResume: resume,
-            chapPage: 0,
-            ...extras,
+            ...detailBundle,
+            chapter: null,
+            chapterComments: [],
+            showComments: false,
+            pageSlice: 0,
+            currentPageIdx: 0,
+            reportedChapterSlug: "",
+            errorMsg: "",
           },
-          ui: [{ hide: "main_loading" }, { show: "main_catalog" }],
-          route: { push: "detail", params: { slug } },
+          ui: isLatestTab
+            ? [{ hide: "latest_loading" }, { show: "latest_list" }]
+            : [{ hide: "main_loading" }, { show: "main_catalog" }],
+          ...(isAlreadyDetail ? {} : { route: { push: "detail", params: { slug } } }),
         };
       }
 
@@ -2155,31 +2977,45 @@ export const screenEvent = withExportMiddleware(
             tmoClient.getChapterDetail(resume.chapterSlug),
             tmoClient.getChapterComments(resume.chapterSlug),
           ]);
+          const compacted = compactChapterResponse(chResp);
           const pageIdx = Math.max(0, (resume.pag || 1) - 1);
           const isNovel =
-            (!chResp.data.pages || chResp.data.pages.length === 0) &&
-            extractNovelParagraphs(chResp.data.text_content).length > 0;
+            (!compacted.data.pages || compacted.data.pages.length === 0) &&
+            extractNovelParagraphs(compacted.data.text_content).length > 0;
           const unitSize = isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE;
           const slice = Math.floor(pageIdx / unitSize);
           const localPage = pageIdx % unitSize;
-          const mode = isNovel ? "strip" : resume.mode || getDefaultReaderMode();
-          const sliceKey = `reader_pages_${sanitizeKinoId(chResp.data.slug)}_${slice}`;
+          const mode = resolveEffectiveReaderMode({
+            isNovel,
+            sessionMode: resume.mode,
+            configuredMode: getConfiguredReaderMode(),
+            apiReaderType: compacted.data.reader_type,
+          });
+          const slicePagesCount = isNovel
+            ? 0
+            : compacted.data.pages.slice(slice * PAGE_SLICE_SIZE, (slice + 1) * PAGE_SLICE_SIZE).length;
+          const rendersPaged = !isNovel && mode === "paged" && slicePagesCount >= 2;
+          const sliceKey = buildShortKinoKey("rd_pg", compacted.data.slug, slice);
+          const topAnchorKey = buildShortKinoKey("rd_top", compacted.data.slug, slice);
           return {
             state: {
-              chapter: chResp,
-              chapterComments: commentsResp?.data || [],
+              chapter: compacted,
+              chapterComments: commentsResp?.data?.slice(0, 8) || [],
               showComments: false,
               readerMode: mode,
               pageSlice: slice,
               currentPageIdx: pageIdx,
+              reportedChapterSlug: "",
+              errorMsg: "",
             },
             ui: [
               { hide: "main_loading" },
               { show: "main_catalog" },
-              ...(!isNovel && mode === "paged"
+              ...(rendersPaged
                 ? [{ set: { key: sliceKey, value: localPage } }]
-                : []),
+                : [{ focus: topAnchorKey }]),
             ],
+            ...(rendersPaged ? {} : { focus: topAnchorKey }),
             route: { push: "reader", params: { slug: resume.chapterSlug } },
           };
         }
@@ -2200,39 +3036,53 @@ export const screenEvent = withExportMiddleware(
         ]);
         void tmoClient.trackView("chapter", chapterSlug);
 
+        const compacted = compactChapterResponse(chResp);
         const isNovel =
-          (!chResp.data.pages || chResp.data.pages.length === 0) &&
-          extractNovelParagraphs(chResp.data.text_content).length > 0;
-        const novelCount = isNovel ? extractNovelParagraphs(chResp.data.text_content).length : 0;
+          (!compacted.data.pages || compacted.data.pages.length === 0) &&
+          extractNovelParagraphs(compacted.data.text_content).length > 0;
+        const novelCount = isNovel
+          ? extractNovelParagraphs(compacted.data.text_content).length
+          : 0;
 
-        const mode = isNovel
-          ? "strip"
-          : state.readerMode === "paged" || state.readerMode === "strip"
-            ? state.readerMode
-            : getDefaultReaderMode();
+        const mode = resolveEffectiveReaderMode({
+          isNovel,
+          sessionMode: state.readerMode,
+          configuredMode: getConfiguredReaderMode(),
+          apiReaderType: compacted.data.reader_type,
+        });
 
         await saveMangaProgress({
-          slug: chResp.data.manga.slug,
-          title: chResp.data.manga.title,
-          cover: chResp.data.manga.cover,
-          chapterNumber: chResp.data.number,
-          chapterSlug: chResp.data.slug,
+          slug: compacted.data.manga.slug,
+          title: compacted.data.manga.title,
+          cover: compacted.data.manga.cover,
+          chapterNumber: compacted.data.number,
+          chapterSlug: compacted.data.slug,
           pageIndex: 0,
-          totalPages: isNovel ? novelCount : chResp.data.pages?.length || chResp.data.page_count || 1,
+          totalPages: isNovel
+            ? novelCount
+            : compacted.data.pages?.length || compacted.data.page_count || 1,
           mode,
-          totalChapters: chResp.data.manga.total_chapters || 1,
+          totalChapters: compacted.data.manga.total_chapters || 1,
         });
 
         const isAlreadyReader = routeObj?.name === "reader";
+        const firstSliceCount = isNovel ? 0 : compacted.data.pages.slice(0, PAGE_SLICE_SIZE).length;
+        const rendersPaged = !isNovel && mode === "paged" && firstSliceCount >= 2;
+        const pagesKey = buildShortKinoKey("rd_pg", compacted.data.slug, 0);
+        const topAnchorKey = buildShortKinoKey("rd_top", compacted.data.slug, 0);
         return {
           state: {
-            chapter: chResp,
-            chapterComments: commentsResp?.data || [],
+            chapter: compacted,
+            chapterComments: commentsResp?.data?.slice(0, 8) || [],
             showComments: false,
             readerMode: mode,
             pageSlice: 0,
             currentPageIdx: 0,
+            reportedChapterSlug: "",
+            errorMsg: "",
           },
+          ui: rendersPaged ? [{ set: { key: pagesKey, value: 0 } }] : [{ focus: topAnchorKey }],
+          ...(rendersPaged ? {} : { focus: topAnchorKey }),
           ...(isAlreadyReader ? {} : { route: { push: "reader", params: { slug: chapterSlug } } }),
         };
       }
@@ -2255,11 +3105,27 @@ export const screenEvent = withExportMiddleware(
       }
 
       if (name === "toggleReaderMode") {
-        const cur =
-          state.readerMode === "paged" || state.readerMode === "strip"
-            ? state.readerMode
-            : getDefaultReaderMode();
-        return { state: { readerMode: cur === "strip" ? "paged" : "strip" } };
+        const ch = state.chapter as ChapterDetailResponse | undefined;
+        const cur = resolveEffectiveReaderMode({
+          isNovel: false,
+          sessionMode: state.readerMode,
+          configuredMode: getConfiguredReaderMode(),
+          apiReaderType: ch?.data?.reader_type,
+        });
+        const nextMode = cur === "strip" ? "paged" : "strip";
+        const slice = typeof state.pageSlice === "number" ? state.pageSlice : 0;
+        const slug = ch?.data?.slug || "ch";
+        const topAnchorKey = buildShortKinoKey("rd_top", slug, slice);
+        const pagesKey = buildShortKinoKey("rd_pg", slug, slice);
+        const slicePagesCount = ch?.data?.pages
+          ? ch.data.pages.slice(slice * PAGE_SLICE_SIZE, (slice + 1) * PAGE_SLICE_SIZE).length
+          : 0;
+        const rendersPaged = nextMode === "paged" && slicePagesCount >= 2;
+        return {
+          state: { readerMode: nextMode },
+          ui: rendersPaged ? [{ set: { key: pagesKey, value: 0 } }] : [{ focus: topAnchorKey }],
+          ...(rendersPaged ? {} : { focus: topAnchorKey }),
+        };
       }
 
       if (name === "toggleRtl") {
@@ -2268,7 +3134,32 @@ export const screenEvent = withExportMiddleware(
       }
 
       if (name === "setPageSlice") {
-        return { state: { pageSlice: Math.max(0, Number(event.arg) || 0) } };
+        const nextSlice = Math.max(0, Number(event.arg) || 0);
+        const ch = state.chapter as ChapterDetailResponse | undefined;
+        if (!ch?.data) return { state: { pageSlice: nextSlice, currentPageIdx: 0 } };
+        const allPages = Array.isArray(ch.data.pages) ? ch.data.pages : [];
+        const isNovel =
+          allPages.length === 0 && extractNovelParagraphs(ch.data.text_content).length > 0;
+        const mode = resolveEffectiveReaderMode({
+          isNovel,
+          sessionMode: state.readerMode,
+          configuredMode: getConfiguredReaderMode(),
+          apiReaderType: ch.data.reader_type,
+        });
+        const slicePagesCount = isNovel
+          ? 0
+          : allPages.slice(nextSlice * PAGE_SLICE_SIZE, (nextSlice + 1) * PAGE_SLICE_SIZE).length;
+        const rendersPaged = !isNovel && mode === "paged" && slicePagesCount >= 2;
+        const pagesKey = buildShortKinoKey("rd_pg", ch.data.slug, nextSlice);
+        const topAnchorKey = buildShortKinoKey("rd_top", ch.data.slug, nextSlice);
+        return {
+          state: {
+            pageSlice: nextSlice,
+            currentPageIdx: nextSlice * (isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE),
+          },
+          ui: rendersPaged ? [{ set: { key: pagesKey, value: 0 } }] : [{ focus: topAnchorKey }],
+          ...(rendersPaged ? {} : { focus: topAnchorKey }),
+        };
       }
 
       if (name === "readerScrolled" || name === "readerPageChanged") {
@@ -2317,13 +3208,34 @@ export const screenEvent = withExportMiddleware(
         cloudflare: Boolean(normalized.isCloudflare),
       });
       const msg = isEnglishLang() ? normalized.userMessageEn : normalized.userMessageEs;
+      const isLatestAction =
+        name === "setLatestType" ||
+        name === "loadLatest" ||
+        (name === "switchTab" && event.value === "latest");
+      const isNextPageAction = name === "nextPage";
+      if (isNextPageAction && !normalized.isCloudflare) {
+        return {
+          toast: msg,
+        };
+      }
       return {
         state: {
           loaded: true,
           cfRequired: Boolean(normalized.isCloudflare),
           errorMsg: msg,
+          ...(isLatestAction
+            ? {
+                ...(name === "setLatestType"
+                  ? { latestType: (String(event.arg || "all") as LatestChapterType) || "all" }
+                  : {}),
+                latest: [],
+                latestError: msg,
+              }
+            : {}),
         },
-        ui: [{ hide: "main_loading" }, { show: "main_catalog" }],
+        ui: isLatestAction
+          ? [{ hide: "latest_loading" }, { show: "latest_list" }]
+          : [{ hide: "main_loading" }, { show: "main_catalog" }],
         toast: msg,
       };
     }

@@ -184,13 +184,17 @@ export const browse = withExportMiddleware(
     const page = cursor ? Math.max(1, Number(cursor) || 1) : 1;
     const lang = getConfiguredCatalogLang();
     const showAdult = isAdultEnabled();
+    const rawRef = String(ref || "").trim();
 
-    const orderPart = String(ref || "").startsWith("order:")
-      ? (ref.slice(6) as MangaOrder)
+    const isGenreRef = rawRef.startsWith("genre:");
+    const genrePart = isGenreRef ? rawRef.slice(6).trim() : undefined;
+    const orderPart: MangaOrder = rawRef.startsWith("order:")
+      ? ((rawRef.slice(6).trim() as MangaOrder) || "views_today")
       : "views_today";
 
     const resp = await tmoClient.getMangas({
       order: orderPart,
+      ...(genrePart ? { genre: genrePart } : {}),
       lang,
       page,
       perPage: 24,

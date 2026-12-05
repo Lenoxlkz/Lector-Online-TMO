@@ -27,7 +27,7 @@ assert.equal(manifestCheck.ok, true, "kino-plugin.json debe validar sin errores"
 const manifest = manifestCheck.manifest;
 assert.equal(manifest.id, "lectoronlinetmo");
 assert.equal(manifest.name, "LectorOnlineTMO");
-assert.equal(manifest.version, "1.1.1");
+assert.equal(manifest.version, "1.2.2");
 const pluginUrl = pathToFileURL(join(ROOT, "plugin.js")).href;
 const plugin = await import(pluginUrl);
 const effectiveApiVersion = featureApiVersion(manifest);
@@ -693,4 +693,570 @@ test("v1.1.1 visualBrowser: sin doneWhen (muestra Listo), usa spill, respeta UA 
     "Debe guardar el UA efectivo del navegador visual tras completar",
   );
 });
+
+test("v1.2.0 directorio A–Z, browse por género y presupuesto de nodos/estado", async () => {
+  const requests = [];
+  const { kino } = createKino(manifest, {
+    device: "phone",
+    lang: "es-CO",
+    config: { lang: "es", showAdult: true },
+    fetchImpl: createScenarioFetch("ok", requests),
+  });
+
+  // 1. browse("genre:romance") filtra por género en catálogo
+  const genreBrowse = await runWithKino(kino, () =>
+    plugin.browse("genre:romance", null),
+  );
+  assert.ok(genreBrowse.items.length >= 1);
+  assert.ok(
+    requests.some((r) => r.url.includes("genre=romance")),
+    "browse('genre:romance') debe enviar genre=romance",
+  );
+
+  // 2. open -> openAzIndex -> loadAzLetter -> valida árbol y tamaño del estado
+  const openRes = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("open", { device: "phone" })),
+  );
+  assert.ok(
+    openRes.state.genresList.some((g) => g.slug === "18"),
+    "Con showAdult=true debe incluirse el género +18",
+  );
+
+  const azOpen = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("openAzIndex", { arg: "S", device: "phone", state: openRes.state }),
+    ),
+  );
+  assert.deepEqual(azOpen.ui, [{ open: "sheet_az_index" }]);
+  assert.equal(azOpen.state?.azLetter, "S");
+  assert.equal(azOpen.state?.azItems?.[0]?.slug, "solo-leveling-arise");
+
+  const mergedState = { ...openRes.state, ...azOpen.state };
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(mergedState), "utf8") <= 65536,
+    "El estado combinado no debe exceder 65,536 bytes",
+  );
+
+  const treeRaw = await runWithKino(kino, () =>
+    plugin.screen(fakeScreenContext({ device: "phone", state: mergedState })),
+  );
+  const checked = checkScreenTree(treeRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(checked.dropped.length, 0, `A–Z sheet sin dropped: ${checked.dropped.join("; ")}`);
+  assert.ok(countNodes(checked.tree) <= 600);
+});
+
+test("v1.2.0 comunidad: detalle interactivo de grupo (proyectos + miembros) y ranking de uploaders", async () => {
+  for (const device of ["phone", "tv"]) {
+    const { kino } = createKino(manifest, {
+      device,
+      lang: "es-CO",
+      config: { lang: "es", showAdult: false },
+      fetchImpl: createScenarioFetch("ok"),
+    });
+
+    const commEv = await runWithKino(kino, () =>
+      plugin.screenEvent(fakeScreenEvent("switchTab", { value: "community", device })),
+    );
+    assert.ok(commEv.state?.uploaderUsers?.length > 0);
+    assert.ok(commEv.state?.uploaderGroups?.length > 0);
+
+    // 1. Cambiar ranking a Uploaders
+    const upTabEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("setRankingTab", {
+          arg: "uploaders",
+          device,
+          state: commEv.state,
+        }),
+      ),
+    );
+    const upState = { ...commEv.state, ...upTabEv.state };
+    const upTreeRaw = await runWithKino(kino, () =>
+      plugin.screen(fakeScreenContext({ device, state: upState })),
+    );
+    const upChecked = checkScreenTree(upTreeRaw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(upChecked.dropped.length, 0);
+    assert.ok(JSON.stringify(upChecked.tree).includes("KiraUploader"));
+
+    // 2. Abrir detalle de grupo (filtra proyecto +18 cuando showAdult=false)
+    const grpEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openGroup", {
+          arg: "redice-fansub",
+          device,
+          state: upState,
+        }),
+      ),
+    );
+    assert.deepEqual(grpEv.ui, [{ open: "sheet_group_detail" }]);
+    assert.equal(grpEv.state?.groupDetail?.chapters_count, 342);
+    assert.equal(
+      grpEv.state?.groupDetail?.projects?.length,
+      1,
+      "Debe filtrar proyectos +18 del grupo cuando showAdult=false",
+    );
+
+    const grpTreeRaw = await runWithKino(kino, () =>
+      plugin.screen(fakeScreenContext({ device, state: { ...upState, ...grpEv.state } })),
+    );
+    const grpChecked = checkScreenTree(grpTreeRaw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(
+      grpChecked.dropped.length,
+      0,
+      `sheet_group_detail en ${device} sin dropped: ${grpChecked.dropped.join("; ")}`,
+    );
+  }
+});
+
+test("v1.2.0 detalle + lector: idiomas alternativos, relacionados, comentarios, download_url y campos null", async () => {
+  const { kino } = createKino(manifest, {
+    device: "phone",
+    lang: "es-CO",
+    config: { lang: "es" },
+    fetchImpl: createScenarioFetch("ok"),
+  });
+
+  // 1. Detalle completo: comentarios de serie, relacionados, idiomas múltiples y créditos
+  const detEv = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("openManga", { arg: "solo-leveling-arise" })),
+  );
+  assert.ok(detEv.state?.detailRelated?.length >= 1, "Debe cargar títulos relacionados por género");
+  assert.ok(detEv.state?.detailComments?.length >= 1, "Debe cargar comentarios de la serie");
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(detEv.state), "utf8") <= 65536,
+    "Estado de detalle debe caber bajo maxStateBytes",
+  );
+
+  const detRaw = await runWithKino(kino, () =>
+    plugin.screen(
+      fakeScreenContext({
+        device: "phone",
+        route: { name: "detail", params: {} },
+        state: detEv.state,
+      }),
+    ),
+  );
+  const detChecked = checkScreenTree(detRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(detChecked.dropped.length, 0);
+  const detJson = JSON.stringify(detChecked.tree);
+  assert.ok(detJson.includes("DiegoR"), "Debe mostrar comentarios de la serie");
+  assert.ok(detJson.includes("Títulos relacionados"), "Debe mostrar riel de relacionados");
+  assert.ok(detJson.includes("English"), "Debe mostrar selector de idioma alternativo");
+  assert.ok(detJson.includes("Redice Fansub"), "Debe mostrar crédito de scan en capítulo");
+
+  // 2. Cambio de idioma dentro de detail no apila una segunda ruta detail
+  const switchLangEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("openManga", {
+        arg: "solo-leveling-arise-en",
+        route: { name: "detail", params: {} },
+        state: detEv.state,
+      }),
+    ),
+  );
+  assert.equal(switchLangEv.route, undefined, "Cambiar idioma en detail reemplaza en sitio sin duplicar push");
+  assert.equal(switchLangEv.state?.detail?.slug, "solo-leveling-arise-en");
+
+  // 3. Lector con download_url validado, créditos y available_langs
+  const chEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("openChapter", {
+        arg: "solo-leveling-arise-cap-180",
+        route: { name: "detail", params: {} },
+      }),
+    ),
+  );
+  const chRaw = await runWithKino(kino, () =>
+    plugin.screen(
+      fakeScreenContext({
+        device: "phone",
+        route: { name: "reader", params: {} },
+        state: chEv.state,
+      }),
+    ),
+  );
+  const chChecked = checkScreenTree(chRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(
+    chChecked.dropped.length,
+    0,
+    `Lector con download_url y available_langs sin dropped: ${chChecked.dropped.join("; ")}`,
+  );
+  const chJson = JSON.stringify(chChecked.tree);
+  assert.ok(chJson.includes("Descarga externa"));
+  assert.ok(chJson.includes("Redice Fansub"));
+
+  // 4. Resiliencia ante synopsis=null, genres=[] y chapter.title=null (esfuerzo-de-los-profesores)
+  const nullDetEv = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("openManga", { arg: "esfuerzo-de-los-profesores" })),
+  );
+  const nullDetRaw = await runWithKino(kino, () =>
+    plugin.screen(
+      fakeScreenContext({
+        device: "tv",
+        route: { name: "detail", params: {} },
+        state: nullDetEv.state,
+      }),
+    ),
+  );
+  const nullDetChecked = checkScreenTree(nullDetRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(
+    nullDetChecked.dropped.length,
+    0,
+    `Detalle con campos null en TV sin dropped: ${nullDetChecked.dropped.join("; ")}`,
+  );
+});
+
+test("v1.2.1 Recientes -> Novelas filtra mangas mezclados y abre la ficha de la novela limpiando capítulos previos", async () => {
+  for (const device of ["phone", "tv"]) {
+    const { kino } = createKino(manifest, {
+      device,
+      lang: "es-CO",
+      config: { lang: "es", showAdult: false },
+      fetchImpl: createScenarioFetch("latest_mixed_novels"),
+    });
+
+    // Simula haber leído antes un capítulo de manga en la sesión
+    const priorCh = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", { arg: "solo-leveling-arise-cap-180", device }),
+      ),
+    );
+    assert.ok(priorCh.state?.chapter?.data?.slug === "solo-leveling-arise-cap-180");
+
+    // Cambia a Recientes -> Novela aunque el backend devuelva tipos mezclados
+    const novelaEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("setLatestType", {
+          arg: "novela",
+          device,
+          state: { ...priorCh.state, tab: "latest" },
+        }),
+      ),
+    );
+    assert.equal(novelaEv.state?.tab, "latest");
+    assert.equal(novelaEv.state?.latestType, "novela");
+    assert.equal(novelaEv.state?.latest?.length, 1);
+    assert.equal(novelaEv.state?.latest?.[0]?.slug, "hilos-del-destino-novela");
+    assert.deepEqual(novelaEv.ui, [{ hide: "latest_loading" }, { show: "latest_list" }]);
+
+    const mergedState = { ...priorCh.state, ...novelaEv.state };
+    const latestRaw = await runWithKino(kino, () =>
+      plugin.screen(fakeScreenContext({ device, state: mergedState })),
+    );
+    const checked = checkScreenTree(latestRaw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(checked.dropped.length, 0, `Recientes Novela en ${device}: ${checked.dropped.join("; ")}`);
+
+    // Verifica que las tarjetas de novelas abran openManga (su ficha) y no un capítulo viejo
+    const treeJson = JSON.stringify(checked.tree);
+    assert.ok(treeJson.includes("hilos-del-destino-novela"));
+    assert.equal(treeJson.includes("Solo Leveling: Arise"), false);
+    assert.ok(
+      treeJson.includes('"name":"openManga","arg":"hilos-del-destino-novela"'),
+    );
+
+    // Al entrar en la novela, se limpia state.chapter para evitar arrastre de capítulos de manga pasados
+    const novelDetailEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openManga", {
+          arg: "hilos-del-destino-novela",
+          device,
+          state: mergedState,
+        }),
+      ),
+    );
+    assert.equal(novelDetailEv.route?.push, "detail");
+    assert.equal(novelDetailEv.state?.detail?.slug, "hilos-del-destino-novela");
+    assert.equal(novelDetailEv.state?.chapter, null);
+  }
+});
+
+test("v1.2.1 Lector siempre inicia en página 1 al pasar de capítulo (strip, paged y novela)", async () => {
+  for (const device of ["phone", "tv"]) {
+    const { kino } = createKino(manifest, {
+      device,
+      lang: "es-CO",
+      config: { lang: "es", readerMode: "strip", rtl: true },
+      fetchImpl: createScenarioFetch("ok"),
+    });
+
+    // 1. Cascada (strip): cap 180 -> cap 181 dentro de reader
+    const ch180Ev = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", {
+          arg: "solo-leveling-arise-cap-180",
+          device,
+          route: { name: "detail", params: {} },
+        }),
+      ),
+    );
+    const ch180Raw = await runWithKino(kino, () =>
+      plugin.screen(
+        fakeScreenContext({
+          device,
+          route: { name: "reader", params: {} },
+          state: ch180Ev.state,
+        }),
+      ),
+    );
+    const ch180Checked = checkScreenTree(ch180Raw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(ch180Checked.dropped.length, 0);
+    assert.ok(ch180Ev.focus && ch180Checked.tree?.key);
+
+    const ch181Ev = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", {
+          arg: "solo-leveling-arise-cap-181",
+          device,
+          route: { name: "reader", params: {} },
+          state: ch180Ev.state,
+        }),
+      ),
+    );
+    assert.equal(ch181Ev.route, undefined);
+    assert.equal(ch181Ev.state?.pageSlice, 0);
+    assert.equal(ch181Ev.state?.currentPageIdx, 0);
+    assert.ok(ch181Ev.focus && ch181Ev.focus !== ch180Ev.focus, "Debe mover foco al ancla superior del cap 181");
+    assert.deepEqual(ch181Ev.ui, [{ focus: ch181Ev.focus }]);
+
+    const ch181Raw = await runWithKino(kino, () =>
+      plugin.screen(
+        fakeScreenContext({
+          device,
+          route: { name: "reader", params: {} },
+          state: ch181Ev.state,
+        }),
+      ),
+    );
+    const ch181Checked = checkScreenTree(ch181Raw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(ch181Checked.dropped.length, 0);
+    assert.notEqual(
+      ch181Checked.tree?.key,
+      ch180Checked.tree?.key,
+      "Scaffold del lector debe cambiar de key por capítulo para reiniciar el scroll",
+    );
+
+    // 2. Por páginas (paged): pasar a cap 181 emite ui.set = 0 para reiniciar pages a página 1
+    const pagedNextEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", {
+          arg: "solo-leveling-arise-cap-181",
+          device,
+          route: { name: "reader", params: {} },
+          state: { ...ch180Ev.state, readerMode: "paged" },
+        }),
+      ),
+    );
+    assert.ok(
+      Array.isArray(pagedNextEv.ui) &&
+        pagedNextEv.ui.some((op) => op.set && op.set.value === 0),
+      "En modo páginas debe emitir ui.set value=0 al cambiar de capítulo",
+    );
+
+    // 3. Novela: cap 0 -> cap 1 emite focus arriba y Scaffold distinto
+    const nov0 = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", {
+          arg: "hilos-del-destino-novela-capitulo-0-m852",
+          device,
+          route: { name: "detail", params: {} },
+        }),
+      ),
+    );
+    const nov1 = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openChapter", {
+          arg: "hilos-del-destino-novela-capitulo-1",
+          device,
+          route: { name: "reader", params: {} },
+          state: nov0.state,
+        }),
+      ),
+    );
+    assert.ok(nov1.focus && nov1.focus !== nov0.focus);
+    const nov1Checked = checkScreenTree(
+      await runWithKino(kino, () =>
+        plugin.screen(
+          fakeScreenContext({
+            device,
+            route: { name: "reader", params: {} },
+            state: nov1.state,
+          }),
+        ),
+      ),
+      "es",
+      undefined,
+      { apiVersion: effectiveApiVersion },
+    );
+    assert.equal(nov1Checked.dropped.length, 0);
+  }
+});
+
+test("v1.2.2 Explorar: Cargar más mangas avanza más allá de 4 cargas sin reiniciar contenido ni exceder nodos/estado", async () => {
+  for (const device of ["phone", "tv"]) {
+    for (const order of ["views_today", "views_week", "views_month", "date"]) {
+      const { kino } = createKino(manifest, {
+        device,
+        lang: "es-CO",
+        config: { lang: "es", showAdult: false },
+        fetchImpl: createScenarioFetch("multi_page_catalog"),
+      });
+
+      const openRes = await runWithKino(kino, () =>
+        plugin.screenEvent(fakeScreenEvent("open", { device })),
+      );
+      let curState = { ...openRes.state };
+
+      if (order !== "views_today") {
+        const ordRes = await runWithKino(kino, () =>
+          plugin.screenEvent(
+            fakeScreenEvent("setOrder", { arg: order, device, state: curState }),
+          ),
+        );
+        curState = { ...curState, ...ordRes.state };
+      }
+
+      assert.equal(curState.page, 1);
+      assert.equal(curState.items.length, 12);
+      assert.equal(curState.hasNext, true);
+
+      // Carga páginas 2, 3, 4, 5, 6 y 7 (7 páginas, 6 cargas consecutivas)
+      for (let targetPage = 2; targetPage <= 7; targetPage++) {
+        const preTreeRaw = await runWithKino(kino, () =>
+          plugin.screen(fakeScreenContext({ device, state: curState })),
+        );
+        const preTreeJson = JSON.stringify(preTreeRaw);
+        assert.ok(
+          preTreeJson.includes('"key":"btn_next_page"'),
+          `Debe mostrar btn_next_page antes de cargar página ${targetPage} (${order})`,
+        );
+
+        // Verifica que btn_next_page NO oculta main_catalog ni muestra main_loading (evita salto al inicio)
+        const findNode = (node, key) => {
+          if (!node || typeof node !== "object") return null;
+          if (node.key === key) return node;
+          for (const k of Object.keys(node)) {
+            const val = node[k];
+            if (Array.isArray(val)) {
+              for (const child of val) {
+                const hit = findNode(child, key);
+                if (hit) return hit;
+              }
+            } else if (val && typeof val === "object") {
+              const hit = findNode(val, key);
+              if (hit) return hit;
+            }
+          }
+          return null;
+        };
+        const btnNext = findNode(preTreeRaw, "btn_next_page");
+        assert.ok(btnNext, "Debe existir btn_next_page");
+        assert.equal(
+          btnNext.onPressed?.ui,
+          undefined,
+          "btn_next_page no debe ocultar main_catalog ni disparar main_loading",
+        );
+
+        const nextEv = await runWithKino(kino, () =>
+          plugin.screenEvent(fakeScreenEvent("nextPage", { device, state: curState })),
+        );
+        const checkedAns = checkScreenAnswer(nextEv, "es", {
+          apiVersion: effectiveApiVersion,
+        });
+        assert.equal(
+          checkedAns.dropped.length,
+          0,
+          `nextPage p${targetPage} (${order}, ${device}) sin dropped: ${checkedAns.dropped.join("; ")}`,
+        );
+        assert.ok(nextEv.state, "nextPage no debe superar LIMITS.maxStateBytes");
+        assert.equal(nextEv.ui, undefined, "nextPage no debe ocultar/mostrar main_loading");
+        if (device === "phone") {
+          assert.equal(nextEv.focus, undefined, "En celular no debe mover foco al recargar");
+        } else {
+          assert.ok(
+            typeof nextEv.focus === "string" && nextEv.focus.startsWith("card_"),
+            "En TV debe enfocar la primera tarjeta recién agregada",
+          );
+        }
+
+        curState = { ...curState, ...nextEv.state };
+        assert.equal(curState.page, targetPage);
+        // Página 2 trae 11 ítems nuevos por 1 slug solapado, páginas 3..7 suman 12 c/u
+        assert.equal(curState.items.length, targetPage * 12 - 1);
+        assert.equal(curState.hasNext, targetPage < 7);
+
+        const postTreeRaw = await runWithKino(kino, () =>
+          plugin.screen(fakeScreenContext({ device, state: curState })),
+        );
+        const postChecked = checkScreenTree(postTreeRaw, "es", undefined, {
+          apiVersion: effectiveApiVersion,
+        });
+        assert.equal(
+          postChecked.dropped.length,
+          0,
+          `screen p${targetPage} (${order}, ${device}) sin dropped: ${postChecked.dropped.join("; ")}`,
+        );
+        const nodes = countNodes(postChecked.tree);
+        assert.ok(nodes <= 600, `Nodos (${nodes}) debe mantenerse <= 600 en p${targetPage}`);
+        const postJson = JSON.stringify(postChecked.tree);
+        assert.ok(
+          postJson.includes(`${order}-p${targetPage}-item-12`),
+          `El árbol en p${targetPage} debe renderizar los nuevos mangas cargados`,
+        );
+      }
+    }
+  }
+});
+
+test("v1.2.2 Explorar: error transitorio en Cargar más mangas conserva catálogo actual y permite reintentar", async () => {
+  const { kino } = createKino(manifest, {
+    device: "phone",
+    lang: "es-CO",
+    config: { lang: "es", showAdult: false },
+    fetchImpl: createScenarioFetch("next_page_error_once"),
+  });
+
+  const openRes = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("open", { device: "phone" })),
+  );
+  const stateP1 = { ...openRes.state };
+  assert.equal(stateP1.items.length, 12);
+  assert.equal(stateP1.hasNext, true);
+
+  // Primer intento en página 2 falla transitoriamente con HTTP 500: conserva tarjetas y permite reintento
+  const failEv = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("nextPage", { device: "phone", state: stateP1 })),
+  );
+  assert.ok(typeof failEv.toast === "string" && failEv.toast.length > 0);
+  assert.equal(failEv.state, undefined, "No debe limpiar items, page ni mostrar banner arriba");
+  assert.equal(failEv.ui, undefined, "No debe ocultar main_catalog");
+
+  // Reintento inmediato sí carga página 2 sin perder los 12 previos
+  const retryEv = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("nextPage", { device: "phone", state: stateP1 })),
+  );
+  assert.equal(retryEv.state?.page, 2);
+  assert.equal(retryEv.state?.items?.length, 23);
+  assert.equal(retryEv.state?.hasNext, true);
+});
+
+
+
 

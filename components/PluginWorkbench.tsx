@@ -214,7 +214,7 @@ export function PluginWorkbench({ initialData }: { initialData: InspectPayload |
                   {summary?.name || "LectorOnlineTMO"} · Plugin de Kino
                 </h1>
                 <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                  v{summary?.version ?? "1.1.0"} · apiVersion {summary?.apiVersion ?? 14} (+20/22)
+                  v{summary?.version ?? "1.2.2"} · apiVersion {summary?.apiVersion ?? 14} (+20/22)
                 </span>
                 <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300">
                   id: {summary?.id ?? "lectoronlinetmo"} · Celular y TV

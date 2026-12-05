@@ -1,5 +1,5 @@
 /**
- * Contratos y validadores en runtime derivados del cliente API observado de LectorTMO.
+ * Contratos y validadores en runtime derivados del cliente API observado de LectorOnlineTMO.
  * Tolerante a campos opcionales/nulos en producción, estricto en estructura base.
  */
 
@@ -25,7 +25,7 @@ export interface LangInfo {
   code: string;
   flag: string;
   color: string;
-  flag_url?: string;
+  flag_url?: string | null;
 }
 
 export interface MangaListItem {
@@ -34,21 +34,32 @@ export interface MangaListItem {
   title: string;
   cover: string | null;
   type: string;
-  synopsis: string | null;
+  synopsis?: string | null;
   status?: string | null;
   score?: number | null;
-  views: number;
-  views_today: number;
-  views_week: number;
-  views_month: number;
+  views?: number;
+  views_today?: number;
+  views_week?: number;
+  views_month?: number;
   total_chapters: number;
-  last_updated: string;
+  last_updated?: string;
   demography?: string | null;
   adult: boolean;
 }
 
 export interface SearchResponse {
   data: MangaListItem[];
+}
+
+export interface MangaIndexItem {
+  slug: string;
+  title: string;
+}
+
+export interface MangaIndexResponse {
+  data: MangaIndexItem[];
+  count: number;
+  letter: string;
 }
 
 export interface GenreApiItem {
@@ -99,15 +110,15 @@ export interface LatestChaptersResponse {
 export interface MangaChapterSummary {
   number: string;
   chapter_type: string;
-  volume?: unknown;
+  volume?: string | number | null;
   slug: string;
   title?: string | null;
   lang: string;
   views?: number;
   page_count?: number;
   published_at: string;
-  group_credit?: unknown;
-  translator_credit?: unknown;
+  group_credit?: string | null;
+  translator_credit?: string | null;
 }
 
 export interface MangaDetailResponse {
@@ -141,7 +152,7 @@ export interface ChapterDetailResponse {
     slug: string;
     number: string;
     chapter_type: string;
-    volume?: unknown;
+    volume?: string | number | null;
     title?: string | null;
     lang: string;
     lang_info?: LangInfo | null;
@@ -151,6 +162,9 @@ export interface ChapterDetailResponse {
     page_count: number;
     views?: number;
     published_at: string;
+    group_credit?: string | null;
+    translator_credit?: string | null;
+    download_url?: string | null;
     manga: {
       slug: string;
       title: string;
@@ -159,7 +173,7 @@ export interface ChapterDetailResponse {
       status?: string | null;
       synopsis?: string | null;
       total_chapters: number;
-      genres: GenreRef[];
+      genres?: GenreRef[];
     };
   };
   adult: boolean;
@@ -177,12 +191,42 @@ export interface GroupItem {
   description?: string | null;
   logo?: string | null;
   banner?: string | null;
+  discord?: string | null;
+  twitter?: string | null;
+  website?: string | null;
   leader_id: number;
   member_count: number;
 }
 
 export interface GroupsResponse {
   data: GroupItem[];
+}
+
+export interface GroupMember {
+  id: number;
+  name: string;
+  avatar?: string | null;
+  role?: string | null;
+}
+
+export interface GroupDetail {
+  slug: string;
+  name: string;
+  description?: string | null;
+  logo?: string | null;
+  banner?: string | null;
+  discord?: string | null;
+  twitter?: string | null;
+  website?: string | null;
+  leader_id: number;
+  member_count: number;
+  members?: GroupMember[];
+  chapters_count?: number;
+  projects?: MangaListItem[];
+}
+
+export interface GroupDetailResponse {
+  data: GroupDetail;
 }
 
 export interface RankingUser {
@@ -200,6 +244,28 @@ export interface RankingUser {
 export interface RankingResponse {
   data: RankingUser[];
   total_achievements: number;
+}
+
+export interface UploadersRankingUser {
+  id: number;
+  name: string;
+  avatar?: string | null;
+  mangas_count: number;
+  chapters_count: number;
+  total: number;
+  vip?: {
+    active?: boolean;
+  } | null;
+}
+
+export interface UploadersRankingGroup {
+  name: string;
+  chapters_count: number;
+}
+
+export interface UploadersRankingResponse {
+  users: UploadersRankingUser[];
+  groups: UploadersRankingGroup[];
 }
 
 export interface CommentHighlightItem {
@@ -247,10 +313,13 @@ export interface ChapterCommentItem {
   id: number;
   author: string;
   author_avatar?: string | null;
+  author_level?: number;
   body: string;
   pinned?: boolean;
   author_vip?: boolean;
   score?: number;
+  reactions?: number;
+  replies?: number;
   created_at: string;
 }
 
@@ -323,6 +392,17 @@ export const SHAPE_SEARCH_LIST: Shape = {
   },
 };
 
+export const SHAPE_MANGA_INDEX: Shape = {
+  data: {
+    __array: {
+      slug: "string",
+      title: "string",
+    },
+  },
+  count: "number?",
+  letter: "string?",
+};
+
 export const SHAPE_GENRES: Shape = {
   __array: {
     name: "string",
@@ -369,6 +449,8 @@ export const SHAPE_MANGA_DETAIL: Shape = {
         title: "string?",
         lang: "string?",
         published_at: "string?",
+        group_credit: "string?",
+        translator_credit: "string?",
       },
     },
   },
@@ -385,6 +467,9 @@ export const SHAPE_CHAPTER_DETAIL: Shape = {
     pages: { __array: "string" },
     text_content: "string?",
     page_count: "number?",
+    group_credit: "string?",
+    translator_credit: "string?",
+    download_url: "string?",
     manga: {
       slug: "string",
       title: "string",
@@ -401,8 +486,24 @@ export const SHAPE_GROUPS: Shape = {
       name: "string",
       description: "string?",
       logo: "string?",
+      banner: "string?",
       member_count: "number?",
     },
+  },
+};
+
+export const SHAPE_GROUP_DETAIL: Shape = {
+  data: {
+    slug: "string",
+    name: "string",
+    description: "string?",
+    logo: "string?",
+    banner: "string?",
+    discord: "string?",
+    twitter: "string?",
+    website: "string?",
+    member_count: "number?",
+    chapters_count: "number?",
   },
 };
 
@@ -414,6 +515,25 @@ export const SHAPE_RANKING: Shape = {
       name: "string",
       xp: "number",
       level: "number",
+    },
+  },
+};
+
+export const SHAPE_UPLOADERS_RANKING: Shape = {
+  users: {
+    __array: {
+      id: "number",
+      name: "string",
+      avatar: "string?",
+      mangas_count: "number",
+      chapters_count: "number",
+      total: "number",
+    },
+  },
+  groups: {
+    __array: {
+      name: "string",
+      chapters_count: "number",
     },
   },
 };
