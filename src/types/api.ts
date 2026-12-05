@@ -35,8 +35,8 @@ export interface MangaListItem {
   cover: string | null;
   type: string;
   synopsis: string | null;
-  status: string;
-  score: number;
+  status?: string | null;
+  score?: number | null;
   views: number;
   views_today: number;
   views_week: number;
@@ -45,6 +45,16 @@ export interface MangaListItem {
   last_updated: string;
   demography?: string | null;
   adult: boolean;
+}
+
+export interface SearchResponse {
+  data: MangaListItem[];
+}
+
+export interface GenreApiItem {
+  name: string;
+  slug: string;
+  count: number;
 }
 
 export interface MangaListResponse {
@@ -76,7 +86,7 @@ export interface LatestChapterItem {
   published_at: string;
   demography?: string | null;
   adult: boolean;
-  status: string;
+  status?: string | null;
   total_chapters: number;
 }
 
@@ -113,7 +123,7 @@ export interface MangaDetailResponse {
     synopsis?: string | null;
     cover?: string | null;
     type: string;
-    status: string;
+    status?: string | null;
     score?: number | null;
     views?: number | null;
     source?: string | null;
@@ -134,7 +144,7 @@ export interface ChapterDetailResponse {
     volume?: unknown;
     title?: string | null;
     lang: string;
-    lang_info?: LangInfo;
+    lang_info?: LangInfo | null;
     reader_type: string;
     pages: string[];
     text_content?: string | null;
@@ -146,7 +156,7 @@ export interface ChapterDetailResponse {
       title: string;
       cover?: string | null;
       type: string;
-      status: string;
+      status?: string | null;
       synopsis?: string | null;
       total_chapters: number;
       genres: GenreRef[];
@@ -192,6 +202,77 @@ export interface RankingResponse {
   total_achievements: number;
 }
 
+export interface CommentHighlightItem {
+  id: number;
+  body: string;
+  author: string;
+  author_id?: number;
+  author_avatar?: string | null;
+  author_level?: number;
+  author_vip?: boolean;
+  reactions?: number;
+  replies?: number;
+  created_at: string;
+  manga: {
+    slug: string;
+    title: string;
+    cover?: string | null;
+    type?: string | null;
+  };
+  chapter?: {
+    number: string;
+    slug: string;
+  } | null;
+}
+
+export interface CommentsHighlightsResponse {
+  tab: string;
+  data: CommentHighlightItem[];
+}
+
+export interface NotificationItem {
+  manga_title: string;
+  manga_slug: string;
+  cover?: string | null;
+  chapter_number: string;
+  chapter_slug: string;
+  published_at: string;
+}
+
+export interface NotificationsResponse {
+  data: NotificationItem[];
+}
+
+export interface ChapterCommentItem {
+  id: number;
+  author: string;
+  author_avatar?: string | null;
+  body: string;
+  pinned?: boolean;
+  author_vip?: boolean;
+  score?: number;
+  created_at: string;
+}
+
+export interface ChapterCommentsResponse {
+  data: ChapterCommentItem[];
+}
+
+export interface ReactionsResponse {
+  reactions: Record<string, number> | unknown[];
+  my?: unknown[];
+}
+
+export interface ReadChaptersResponse {
+  data: Array<string | { slug?: string; chapter_slug?: string; number?: string }>;
+}
+
+export interface ChapterReportResponse {
+  ok: boolean;
+  id: number;
+  hits: number;
+}
+
 export interface ListStatsResponse {
   counts: {
     leido: number;
@@ -210,27 +291,43 @@ export interface ReviewsResponse {
   data: unknown[];
 }
 
+const MANGA_ITEM_SHAPE: Shape = {
+  slug: "string",
+  lang: "string?",
+  title: "string",
+  cover: "string?",
+  type: "string?",
+  synopsis: "string?",
+  status: "string?",
+  score: "number?",
+  views: "number?",
+  total_chapters: "number?",
+  adult: "boolean?",
+};
+
 export const SHAPE_MANGA_LIST: Shape = {
   data: {
-    __array: {
-      slug: "string",
-      lang: "string?",
-      title: "string",
-      cover: "string?",
-      type: "string?",
-      synopsis: "string?",
-      status: "string?",
-      score: "number?",
-      views: "number?",
-      total_chapters: "number?",
-      adult: "boolean?",
-    },
+    __array: MANGA_ITEM_SHAPE,
   },
   meta: {
     current_page: "number",
     last_page: "number",
     per_page: "number",
     total: "number",
+  },
+};
+
+export const SHAPE_SEARCH_LIST: Shape = {
+  data: {
+    __array: MANGA_ITEM_SHAPE,
+  },
+};
+
+export const SHAPE_GENRES: Shape = {
+  __array: {
+    name: "string",
+    slug: "string",
+    count: "number?",
   },
 };
 
@@ -269,6 +366,7 @@ export const SHAPE_MANGA_DETAIL: Shape = {
         number: "string",
         chapter_type: "string?",
         slug: "string",
+        title: "string?",
         lang: "string?",
         published_at: "string?",
       },
@@ -281,9 +379,11 @@ export const SHAPE_CHAPTER_DETAIL: Shape = {
     slug: "string",
     number: "string",
     chapter_type: "string?",
+    title: "string?",
     lang: "string?",
     reader_type: "string?",
     pages: { __array: "string" },
+    text_content: "string?",
     page_count: "number?",
     manga: {
       slug: "string",
@@ -314,6 +414,47 @@ export const SHAPE_RANKING: Shape = {
       name: "string",
       xp: "number",
       level: "number",
+    },
+  },
+};
+
+export const SHAPE_COMMENTS_HIGHLIGHTS: Shape = {
+  tab: "string?",
+  data: {
+    __array: {
+      id: "number",
+      body: "string",
+      author: "string",
+      manga: {
+        slug: "string",
+        title: "string",
+        cover: "string?",
+        type: "string?",
+      },
+    },
+  },
+};
+
+export const SHAPE_NOTIFICATIONS: Shape = {
+  data: {
+    __array: {
+      manga_title: "string",
+      manga_slug: "string",
+      cover: "string?",
+      chapter_number: "string",
+      chapter_slug: "string",
+      published_at: "string?",
+    },
+  },
+};
+
+export const SHAPE_CHAPTER_COMMENTS: Shape = {
+  data: {
+    __array: {
+      id: "number",
+      author: "string",
+      body: "string",
+      created_at: "string?",
     },
   },
 };

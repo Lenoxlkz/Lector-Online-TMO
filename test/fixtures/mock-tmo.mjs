@@ -2,6 +2,16 @@
  * Fixtures y simulador HTTP determinista de LectorTMO para tests offline y banco de pruebas.
  */
 
+export const MOCK_GENRES = [
+  { name: "Romance", slug: "romance", count: 420 },
+  { name: "Drama", slug: "drama", count: 380 },
+  { name: "Shonen", slug: "shonen", count: 290 },
+  { name: "Shoujo", slug: "shoujo", count: 210 },
+  { name: "Seinen", slug: "seinen", count: 195 },
+  { name: "Josei", slug: "josei", count: 140 },
+  { name: "+18", slug: "18", count: 85 },
+];
+
 export const MOCK_MANGA_LIST = {
   data: [
     {
@@ -40,6 +50,24 @@ export const MOCK_MANGA_LIST = {
       total_chapters: 136,
       last_updated: "2026-11-29T10:00:00Z",
       demography: "Shounen",
+      adult: false,
+    },
+    {
+      slug: "hilos-del-destino-novela",
+      lang: "es",
+      title: "Hilos del Destino (Novela)",
+      cover: "https://lectortmo.online/covers/hilos.webp",
+      type: "Novela",
+      synopsis: "Novela web de fantasía y destino con capítulos en texto completo.",
+      status: "En curso",
+      score: null,
+      views: 88000,
+      views_today: 3100,
+      views_week: 14200,
+      views_month: 51000,
+      total_chapters: 24,
+      last_updated: "2026-12-02T08:00:00Z",
+      demography: null,
       adult: false,
     },
     {
@@ -91,7 +119,7 @@ export const MOCK_MANGA_LIST = {
     last_page: 2,
     path: "https://lectortmo.online/api/mangas",
     per_page: 12,
-    to: 4,
+    to: 5,
     total: 24,
   },
 };
@@ -123,6 +151,32 @@ export const MOCK_LATEST_CHAPTERS = {
       adult: false,
       status: "En curso",
       total_chapters: 136,
+    },
+    {
+      slug: "nova-manhua",
+      title: "Nova Celestial",
+      cover: "https://lectortmo.online/covers/nova.webp",
+      type: "Manhua",
+      chapter: "1",
+      chapter_slug: "nova-capitulo-1-CNav",
+      published_at: "Hace 6 horas",
+      demography: "Shounen",
+      adult: false,
+      status: "En curso",
+      total_chapters: 12,
+    },
+    {
+      slug: "hilos-del-destino-novela",
+      title: "Hilos del Destino (Novela)",
+      cover: "https://lectortmo.online/covers/hilos.webp",
+      type: "Novela",
+      chapter: "0",
+      chapter_slug: "hilos-del-destino-novela-capitulo-0-m852",
+      published_at: "Hace 7 horas",
+      demography: null,
+      adult: false,
+      status: "En curso",
+      total_chapters: 24,
     },
   ],
   has_more: false,
@@ -180,6 +234,40 @@ export const MOCK_MANGA_DETAIL = {
   },
 };
 
+export const MOCK_NOVEL_DETAIL = {
+  data: {
+    slug: "hilos-del-destino-novela",
+    title: "Hilos del Destino (Novela)",
+    lang: "es",
+    author: "Lira Vance",
+    synopsis: "Cuando los hilos plateados del destino se cruzan, ningún reino permanece intacto.",
+    cover: "https://lectortmo.online/covers/hilos.webp",
+    type: "Novela",
+    status: "En curso",
+    score: null,
+    views: 88000,
+    source: "TMO",
+    total_chapters: 24,
+    last_updated: "2026-12-02T08:00:00Z",
+    adult: false,
+    genres: [{ name: "Romance", slug: "romance" }],
+    available_langs: [
+      { slug: "hilos-del-destino-novela", name: "Español", code: "es", flag: "🇪🇸", color: "#c81e3a" },
+    ],
+    chapters: [
+      {
+        number: "0",
+        chapter_type: "chapter",
+        slug: "hilos-del-destino-novela-capitulo-0-m852",
+        title: "Prólogo: La aguja de plata",
+        lang: "es",
+        page_count: 0,
+        published_at: "2026-12-02",
+      },
+    ],
+  },
+};
+
 export const MOCK_CHAPTER_DETAIL = {
   data: {
     slug: "solo-leveling-arise-cap-180",
@@ -194,6 +282,7 @@ export const MOCK_CHAPTER_DETAIL = {
       "https://lectortmo.online/pages/solo-leveling/180/03.webp",
       "https://lectortmo.online/pages/solo-leveling/180/04.webp",
     ],
+    text_content: null,
     page_count: 4,
     views: 14200,
     published_at: "2026-12-01",
@@ -213,6 +302,69 @@ export const MOCK_CHAPTER_DETAIL = {
     prev: { number: "179", chapter_type: "chapter", slug: "solo-leveling-arise-cap-179" },
     next: null,
   },
+};
+
+export const MOCK_NOVEL_CHAPTER_DETAIL = {
+  data: {
+    slug: "hilos-del-destino-novela-capitulo-0-m852",
+    number: "0",
+    chapter_type: "chapter",
+    title: "Prólogo: La aguja de plata",
+    lang: "es",
+    reader_type: "novel",
+    pages: [],
+    text_content: [
+      "La lluvia golpeaba los vitrales del observatorio mientras Valeria sostenía la carta sellada con lacre carmesí.",
+      "Nadie en la capital recordaba la última vez que los hilos del destino brillaron con tanta intensidad sobre la torre norte.",
+      "Respiró hondo, guardó el pergamino en su abrigo y dio el primer paso hacia el puente colgante.",
+    ].join("\n\n"),
+    page_count: 0,
+    views: 1920,
+    published_at: "2026-12-02",
+    manga: {
+      slug: "hilos-del-destino-novela",
+      title: "Hilos del Destino (Novela)",
+      cover: "https://lectortmo.online/covers/hilos.webp",
+      type: "Novela",
+      status: "En curso",
+      synopsis: "Novela web de fantasía y destino.",
+      total_chapters: 24,
+      genres: [{ name: "Romance", slug: "romance" }],
+    },
+  },
+  adult: false,
+  nav: {
+    prev: null,
+    next: { number: "1", chapter_type: "chapter", slug: "hilos-del-destino-novela-capitulo-1" },
+  },
+};
+
+export const MOCK_BROKEN_CHAPTER_DETAIL = {
+  data: {
+    slug: "mi-esposa-es-una-chica-magica-capitulo-0",
+    number: "0",
+    chapter_type: "chapter",
+    title: "Prólogo",
+    lang: "es",
+    reader_type: "webtoon",
+    pages: [],
+    text_content: null,
+    page_count: 0,
+    views: 310,
+    published_at: "2026-11-28",
+    manga: {
+      slug: "mi-esposa-es-una-chica-magica",
+      title: "Mi esposa es una chica mágica",
+      cover: null,
+      type: "Manhwa",
+      status: "En curso",
+      synopsis: "Comedia romántica.",
+      total_chapters: 10,
+      genres: [{ name: "Romance", slug: "romance" }],
+    },
+  },
+  adult: false,
+  nav: { prev: null, next: null },
 };
 
 export const MOCK_GROUPS = {
@@ -243,6 +395,60 @@ export const MOCK_RANKING = {
     },
   ],
   total_achievements: 50,
+};
+
+export const MOCK_HIGHLIGHTS = {
+  tab: "top",
+  data: [
+    {
+      id: 901,
+      body: "Ese giro al final del capítulo 180 me dejó sin palabras, increíble dibujo.",
+      author: "MateoScan",
+      author_level: 19,
+      author_vip: true,
+      reactions: 48,
+      replies: 4,
+      created_at: "2026-12-02T10:00:00Z",
+      manga: {
+        slug: "solo-leveling-arise",
+        title: "Solo Leveling: Arise",
+        cover: "https://lectortmo.online/covers/solo-leveling.webp",
+        type: "Manhwa",
+      },
+      chapter: {
+        number: "180",
+        slug: "solo-leveling-arise-cap-180",
+      },
+    },
+  ],
+};
+
+export const MOCK_NOTIFICATIONS = {
+  data: [
+    {
+      manga_title: "Hilos del Destino (Novela)",
+      manga_slug: "hilos-del-destino-novela",
+      cover: "https://lectortmo.online/covers/hilos.webp",
+      chapter_number: "0",
+      chapter_slug: "hilos-del-destino-novela-capitulo-0-m852",
+      published_at: "Hace 10 min",
+    },
+  ],
+};
+
+export const MOCK_CHAPTER_COMMENTS = {
+  data: [
+    {
+      id: 301,
+      author: "SofíaN",
+      author_avatar: null,
+      body: "Excelente traducción, muy fluida de leer en modo novela.",
+      pinned: true,
+      author_vip: false,
+      score: 14,
+      created_at: "2026-12-02T11:00:00Z",
+    },
+  ],
 };
 
 function jsonResponse(payload, status = 200, headers = {}) {
@@ -295,6 +501,18 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
       });
     }
 
+    if (path === "/api/search") {
+      const q = (parsed.searchParams.get("q") || "").toLowerCase();
+      const filtered = MOCK_MANGA_LIST.data.filter(
+        (m) => !q || m.title.toLowerCase().includes(q) || m.slug.toLowerCase().includes(q),
+      );
+      return jsonResponse({ data: filtered });
+    }
+
+    if (path === "/api/genres") {
+      return jsonResponse(MOCK_GENRES);
+    }
+
     if (path === "/api/mangas") {
       if (scenario === "schema_drift_soft") {
         const drifted = {
@@ -304,10 +522,10 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
         };
         return jsonResponse(drifted);
       }
-      const q = (parsed.searchParams.get("search") || "").toLowerCase();
+      const q = (parsed.searchParams.get("q") || parsed.searchParams.get("search") || "").toLowerCase();
       if (q) {
-        const filtered = MOCK_MANGA_LIST.data.filter((m) =>
-          m.title.toLowerCase().includes(q),
+        const filtered = MOCK_MANGA_LIST.data.filter(
+          (m) => m.title.toLowerCase().includes(q) || m.slug.toLowerCase().includes(q),
         );
         return jsonResponse({
           ...MOCK_MANGA_LIST,
@@ -319,11 +537,58 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
     }
 
     if (path === "/api/chapters/latest" || path === "/api/latest-chapters") {
-      return jsonResponse(MOCK_LATEST_CHAPTERS);
+      const type = (parsed.searchParams.get("type") || "all").toLowerCase();
+      const items =
+        type === "all"
+          ? MOCK_LATEST_CHAPTERS.data
+          : MOCK_LATEST_CHAPTERS.data.filter((c) => (c.type || "").toLowerCase() === type);
+      return jsonResponse({
+        ...MOCK_LATEST_CHAPTERS,
+        data: items,
+      });
+    }
+
+    if (path.endsWith("/reactions")) {
+      return jsonResponse({ reactions: { r1: 5, r3: 2 }, my: [] });
+    }
+    if (path.endsWith("/list-stats")) {
+      return jsonResponse({
+        counts: {
+          leido: 410,
+          leyendo: 980,
+          pendiente: 320,
+          siguiendo: 1240,
+          favorito: 675,
+          lo_tengo: 12,
+          abandonado: 8,
+        },
+      });
+    }
+    if (path.endsWith("/read-chapters")) {
+      return jsonResponse({ data: ["solo-leveling-arise-cap-179"] });
+    }
+    if (path.endsWith("/reviews")) {
+      return jsonResponse({ count: 42, average: 9.4, data: [] });
+    }
+
+    if (path === "/api/mangas/hilos-del-destino-novela") {
+      return jsonResponse(MOCK_NOVEL_DETAIL);
     }
 
     if (path.startsWith("/api/mangas/")) {
       return jsonResponse(MOCK_MANGA_DETAIL);
+    }
+
+    if (path.endsWith("/comments")) {
+      return jsonResponse(MOCK_CHAPTER_COMMENTS);
+    }
+
+    if (path === "/api/chapters/hilos-del-destino-novela-capitulo-0-m852") {
+      return jsonResponse(MOCK_NOVEL_CHAPTER_DETAIL);
+    }
+
+    if (path === "/api/chapters/mi-esposa-es-una-chica-magica-capitulo-0") {
+      return jsonResponse(MOCK_BROKEN_CHAPTER_DETAIL);
     }
 
     if (path.startsWith("/api/chapters/")) {
@@ -339,6 +604,18 @@ export function createScenarioFetch(scenario = "ok", logBucket = []) {
 
     if (path === "/api/ranking") {
       return jsonResponse(MOCK_RANKING);
+    }
+
+    if (path === "/api/comments/highlights") {
+      return jsonResponse(MOCK_HIGHLIGHTS);
+    }
+
+    if (path === "/api/notifications") {
+      return jsonResponse(MOCK_NOTIFICATIONS);
+    }
+
+    if (path === "/api/chapter-reports/public") {
+      return jsonResponse({ ok: true, id: 77, hits: 1 });
     }
 
     if (path === "/api/views" || path === "/api/views/track") {

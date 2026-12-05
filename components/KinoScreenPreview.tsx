@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bell,
   BookOpen,
   Check,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   Globe,
   Home,
   Languages,
+  MessageSquare,
   RefreshCw,
   Search,
   Share2,
@@ -61,7 +63,17 @@ interface Props {
   nodeCount: number;
   dropped: string[];
   showShareSheet?: boolean;
-  onQuickView?: (view: "main" | "latest" | "detail" | "reader_strip" | "reader_paged" | "share") => void;
+  onQuickView?: (
+    view:
+      | "main"
+      | "latest"
+      | "community"
+      | "detail"
+      | "reader_strip"
+      | "reader_paged"
+      | "novel_reader"
+      | "share",
+  ) => void;
 }
 
 function renderIcon(name?: string, className = "h-4 w-4") {
@@ -97,6 +109,10 @@ function renderIcon(name?: string, className = "h-4 w-4") {
       return <Check className={className} />;
     case "warning":
       return <AlertTriangle className={className} />;
+    case "notifications":
+      return <Bell className={className} />;
+    case "mood":
+      return <MessageSquare className={className} />;
     default:
       return <Globe className={className} />;
   }
@@ -406,7 +422,7 @@ export function KinoScreenPreview({
       return <span key={node.key || idx}>{renderIcon(node.icon || (node as { name?: string }).name, "h-3.5 w-3.5 text-slate-400")}</span>;
     }
 
-    if (type === "empty") {
+    if (type === "empty" || type === "emptyState") {
       return (
         <div
           key={node.key || idx}
@@ -471,7 +487,7 @@ export function KinoScreenPreview({
                 {renderIcon(appBar.leading?.icon, "h-4 w-4")}
               </button>
               <span className="truncate text-sm font-semibold text-white">
-                {appBar.title || "LectorTMO"}
+                {appBar.title || "LectorOnlineTMO"}
               </span>
               <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 sm:inline">
                 mergeWithKinoBar
@@ -517,6 +533,7 @@ export function KinoScreenPreview({
                     if (!onQuickView) return;
                     if (item.key === "explore") onQuickView("main");
                     else if (item.key === "latest") onQuickView("latest");
+                    else if (item.key === "community") onQuickView("community");
                   }}
                   className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] transition ${
                     active ? "text-rose-400 font-semibold" : "text-slate-400 hover:text-slate-200"

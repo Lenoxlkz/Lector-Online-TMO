@@ -12,8 +12,10 @@
  */
 
 import {
+  GenreOption,
   getConfiguredCatalogLang,
   isAdultEnabled,
+  LatestChapterType,
   MangaOrder,
   normalizeMediaUrl,
   sanitizeKinoId,
@@ -24,17 +26,25 @@ import { isEnglishLang, normalizeError, pickMessage } from "../core/errors";
 import { logger } from "../core/logger";
 import { BASE_URL, buildImageHeaders, withExportMiddleware } from "../core/middleware";
 import {
+  ChapterCommentItem,
   ChapterDetailResponse,
+  CommentHighlightItem,
   GroupItem,
   LatestChapterItem,
+  ListStatsResponse,
   MangaDetailResponse,
   MangaListItem,
+  NotificationItem,
   RankingUser,
+  ReactionsResponse,
+  ReadChaptersResponse,
+  ReviewsResponse,
 } from "../types/api";
 import { buildShareButton, buildShareSheet, handleShareEvent } from "./share";
 
 const PAGE_SLICE_SIZE = 40;
 const CHAPTER_SLICE_SIZE = 35;
+const NOVEL_PARAGRAPHS_PER_SLICE = 24;
 
 const ORDER_OPTIONS: Array<{ value: MangaOrder; labelEs: string; labelEn: string }> = [
   { value: "views_today", labelEs: "Tendencias hoy", labelEn: "Trending today" },
@@ -42,6 +52,19 @@ const ORDER_OPTIONS: Array<{ value: MangaOrder; labelEs: string; labelEn: string
   { value: "views_month", labelEs: "Populares mes", labelEn: "Popular this month" },
   { value: "new", labelEs: "Recién agregados", labelEn: "Newly added" },
   { value: "views", labelEs: "Más vistos", labelEn: "Most viewed" },
+  { value: "date", labelEs: "Más recientes", labelEn: "Latest updated" },
+];
+
+const LATEST_TYPE_OPTIONS: Array<{
+  value: LatestChapterType;
+  labelEs: string;
+  labelEn: string;
+}> = [
+  { value: "all", labelEs: "Todos", labelEn: "All" },
+  { value: "manhwa", labelEs: "Manhwa", labelEn: "Manhwa" },
+  { value: "manga", labelEs: "Manga", labelEn: "Manga" },
+  { value: "manhua", labelEs: "Manhua", labelEn: "Manhua" },
+  { value: "novela", labelEs: "Novela", labelEn: "Novel" },
 ];
 
 const LANG_OPTIONS: Array<{ value: string; labelEs: string; labelEn: string }> = [
@@ -49,6 +72,54 @@ const LANG_OPTIONS: Array<{ value: string; labelEs: string; labelEn: string }> =
   { value: "en", labelEs: "Inglés", labelEn: "English" },
   { value: "all", labelEs: "Todos", labelEn: "All" },
 ];
+
+function extractNovelParagraphs(raw: string | null | undefined): string[] {
+  if (!raw || typeof raw !== "string") return [];
+  const cleaned = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"');
+  let parts = cleaned
+    .split(/\r?\n\s*\r?\n/)
+    .map((p) => p.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (parts.length <= 1 && cleaned.includes("\n")) {
+    parts = cleaned
+      .split(/\r?\n/)
+      .map((p) => p.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+  }
+  return parts;
+}
+
+function countTotalReactions(reactions: ReactionsResponse | null | undefined): number {
+  if (!reactions || !reactions.reactions || Array.isArray(reactions.reactions)) return 0;
+  if (typeof reactions.reactions !== "object") return 0;
+  let total = 0;
+  for (const val of Object.values(reactions.reactions)) {
+    if (typeof val === "number" && Number.isFinite(val)) total += val;
+  }
+  return total;
+}
+
+function extractReadSlugs(resp: ReadChaptersResponse | null | undefined): string[] {
+  if (!resp || !Array.isArray(resp.data)) return [];
+  const out: string[] = [];
+  for (const entry of resp.data) {
+    if (typeof entry === "string" && entry.trim()) {
+      out.push(entry.trim());
+    } else if (entry && typeof entry === "object") {
+      const s = entry.chapter_slug || entry.slug || entry.number;
+      if (typeof s === "string" && s.trim()) out.push(s.trim());
+    }
+  }
+  return out;
+}
 
 interface ProgressResume {
   cap?: string;
@@ -252,8 +323,8 @@ function buildCompactAppBar(
 ): Record<string, unknown> {
   return {
     type: "AppBar",
-    title: title || "LectorTMO",
-    titleEn: titleEn || "LectorTMO",
+    title: title || "LectorOnlineTMO",
+    titleEn: titleEn || "LectorOnlineTMO",
     mergeWithKinoBar: true,
     dense: true,
     leading: isRoot
@@ -349,6 +420,10 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
   const query = typeof state.q === "string" ? state.q : "";
   const items = Array.isArray(state.items) ? (state.items as MangaListItem[]) : [];
   const reading = Array.isArray(state.reading) ? (state.reading as ReadingEntry[]) : [];
+  const genresList =
+    Array.isArray(state.genresList) && state.genresList.length > 0
+      ? (state.genresList as GenreOption[])
+      : TMO_GENRES;
   const cfRequired = state.cfRequired === true;
   const errorMsg = typeof state.errorMsg === "string" ? state.errorMsg : "";
   const hasNext = state.hasNext === true;
@@ -356,7 +431,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
   const orderLabel =
     ORDER_OPTIONS.find((o) => o.value === order) || ORDER_OPTIONS[0];
   const genreLabel =
-    TMO_GENRES.find((g) => g.slug === genre) || TMO_GENRES[0];
+    genresList.find((g) => g.slug === genre) || genresList[0] || TMO_GENRES[0];
   const langLabel =
     LANG_OPTIONS.find((l) => l.value === lang) || LANG_OPTIONS[0];
 
@@ -368,8 +443,8 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
     key: "q",
     kind: "search",
     value: query,
-    labelText: "Buscar manga o manhwa",
-    labelTextEn: "Search manga or manhwa",
+    labelText: "Buscar manga, manhwa o novela",
+    labelTextEn: "Search manga, manhwa or novel",
     trailingIcon: "search",
     trailingLabel: "Buscar",
     trailingLabelEn: "Search",
@@ -427,8 +502,8 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
       role: "warning",
       title: "Verificación requerida",
       titleEn: "Verification required",
-      text: "LectorTMO pidió verificación de seguridad. Completa el acceso para cargar el catálogo.",
-      textEn: "LectorTMO asked for a security check. Complete access to load the catalog.",
+      text: "LectorOnlineTMO pidió verificación de seguridad. Completa el acceso para cargar el catálogo.",
+      textEn: "LectorOnlineTMO asked for a security check. Complete access to load the catalog.",
       action: {
         label: "Verificar acceso",
         labelEn: "Verify access",
@@ -573,7 +648,7 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
     }
   } else if (state.loaded === true && !errorMsg && !cfRequired) {
     catalogChildren.push({
-      type: "EmptyState",
+      type: "emptyState",
       icon: "search",
       title: "Sin resultados",
       titleEn: "No results",
@@ -606,6 +681,24 @@ function buildExploreTab(state: Record<string, unknown>): Record<string, unknown
 
 function buildLatestTab(state: Record<string, unknown>): Record<string, unknown> {
   const latest = Array.isArray(state.latest) ? (state.latest as LatestChapterItem[]) : [];
+  const latestType = (state.latestType as LatestChapterType) || "all";
+
+  const typeChips: Record<string, unknown> = {
+    type: "Row",
+    wrap: true,
+    gap: 8,
+    children: LATEST_TYPE_OPTIONS.map((opt) => ({
+      type: opt.value === latestType ? "ElevatedButton" : "TextButton",
+      key: `lat_type_${opt.value}`,
+      radius: "full",
+      labelText: opt.labelEs,
+      labelTextEn: opt.labelEn,
+      onPressed: {
+        event: "setLatestType",
+        arg: opt.value,
+      },
+    })),
+  };
 
   if (latest.length === 0) {
     return {
@@ -617,18 +710,22 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
           padding: 16,
           gap: 12,
           children: [
+            typeChips,
             {
-              type: "EmptyState",
+              type: "emptyState",
               icon: "schedule",
               title: "Capítulos recientes",
               titleEn: "Latest chapters",
-              text: "Toca Actualizar para cargar los capítulos recién publicados.",
-              textEn: "Tap Refresh to load recently published chapters.",
-              action: {
-                label: "Cargar recientes",
-                labelEn: "Load latest",
-                onTap: "loadLatest",
-              },
+              text: "No hay capítulos recientes para este filtro o aún no se han cargado.",
+              textEn: "No recent chapters for this filter or not loaded yet.",
+            },
+            {
+              type: "ElevatedButton",
+              key: "btn_load_latest",
+              icon: "refresh",
+              labelText: "Cargar recientes",
+              labelTextEn: "Load latest",
+              onPressed: "loadLatest",
             },
           ],
         },
@@ -644,27 +741,30 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
         type: "Column",
         padding: 16,
         gap: 8,
-        children: latest.slice(0, 16).map((ch, idx) => ({
-          type: "ListTile",
-          key: `lat_${idx}_${sanitizeKinoId(ch.chapter_slug)}`,
-          dense: true,
-          title: ch.title,
-          subtitle: `Cap. ${ch.chapter} · ${ch.published_at || ""}`,
-          subtitleEn: `Ch. ${ch.chapter} · ${ch.published_at || ""}`,
-          leading: safeImageProps(ch.cover, {
-            type: "Image",
-            width: 48,
-            aspect: "2:3",
-            fit: "cover",
-            alt: ch.title,
-            fallback: buildCoverFallback(ch.title),
-          }),
-          trailing: { type: "Icon", name: "arrow_forward" },
-          onTap: {
-            event: "openChapter",
-            arg: ch.chapter_slug,
-          },
-        })),
+        children: [
+          typeChips,
+          ...latest.slice(0, 14).map((ch, idx) => ({
+            type: "ListTile",
+            key: `lat_${idx}_${sanitizeKinoId(ch.chapter_slug)}`,
+            dense: true,
+            title: ch.title,
+            subtitle: `${ch.type ? `${ch.type} · ` : ""}Cap. ${ch.chapter} · ${ch.published_at || ""}`,
+            subtitleEn: `${ch.type ? `${ch.type} · ` : ""}Ch. ${ch.chapter} · ${ch.published_at || ""}`,
+            leading: safeImageProps(ch.cover, {
+              type: "Image",
+              width: 48,
+              aspect: "2:3",
+              fit: "cover",
+              alt: ch.title,
+              fallback: buildCoverFallback(ch.title),
+            }),
+            trailing: { type: "Icon", name: "arrow_forward" },
+            onTap: {
+              event: "openChapter",
+              arg: ch.chapter_slug,
+            },
+          })),
+        ],
       },
     ],
   };
@@ -673,24 +773,133 @@ function buildLatestTab(state: Record<string, unknown>): Record<string, unknown>
 function buildCommunityTab(state: Record<string, unknown>): Record<string, unknown> {
   const groups = Array.isArray(state.groups) ? (state.groups as GroupItem[]) : [];
   const ranking = Array.isArray(state.ranking) ? (state.ranking as RankingUser[]) : [];
+  const highlights = Array.isArray(state.highlights)
+    ? (state.highlights as CommentHighlightItem[])
+    : [];
+  const notifications = Array.isArray(state.notifications)
+    ? (state.notifications as NotificationItem[])
+    : [];
 
   const kids: Record<string, unknown>[] = [];
+  const hasAny =
+    groups.length > 0 ||
+    ranking.length > 0 ||
+    highlights.length > 0 ||
+    notifications.length > 0;
 
-  if (groups.length === 0 && ranking.length === 0) {
-    kids.push({
-      type: "EmptyState",
-      icon: "star",
-      title: "Grupos y ranking",
-      titleEn: "Groups & ranking",
-      text: "Descubre grupos de scanlation y el top de lectores.",
-      textEn: "Discover scanlation groups and top readers.",
-      action: {
-        label: "Cargar comunidad",
-        labelEn: "Load community",
-        onTap: "loadCommunity",
+  if (!hasAny) {
+    kids.push(
+      {
+        type: "emptyState",
+        icon: "star",
+        title: "Comunidad LectorOnlineTMO",
+        titleEn: "LectorOnlineTMO Community",
+        text: "Descubre novedades, comentarios destacados, grupos de scanlation y el top de lectores.",
+        textEn: "Discover updates, highlighted comments, scanlation groups, and top readers.",
       },
-    });
+      {
+        type: "ElevatedButton",
+        key: "btn_load_community",
+        icon: "refresh",
+        labelText: "Cargar comunidad",
+        labelTextEn: "Load community",
+        onPressed: "loadCommunity",
+      },
+    );
   } else {
+    if (notifications.length > 0) {
+      kids.push({
+        type: "Text",
+        text: "Novedades recientes",
+        textEn: "Recent updates",
+        style: "h4",
+      });
+      notifications.slice(0, 4).forEach((n, idx) => {
+        kids.push({
+          type: "ListTile",
+          key: `notif_${idx}_${sanitizeKinoId(n.chapter_slug)}`,
+          dense: true,
+          title: n.manga_title,
+          subtitle: `Cap. ${n.chapter_number} · ${n.published_at || ""}`,
+          subtitleEn: `Ch. ${n.chapter_number} · ${n.published_at || ""}`,
+          leading: safeImageProps(n.cover, {
+            type: "Image",
+            width: 48,
+            aspect: "2:3",
+            fit: "cover",
+            alt: n.manga_title,
+            fallback: buildCoverFallback(n.manga_title),
+          }),
+          trailing: { type: "Icon", name: "notifications" },
+          onTap: {
+            event: "openChapter",
+            arg: n.chapter_slug,
+          },
+        });
+      });
+    }
+
+    if (highlights.length > 0) {
+      kids.push({
+        type: "Text",
+        text: "Comentarios destacados",
+        textEn: "Highlighted comments",
+        style: "h4",
+      });
+      highlights.slice(0, 4).forEach((h) => {
+        const targetAction = h.chapter?.slug
+          ? { event: "openChapter", arg: h.chapter.slug }
+          : { event: "openManga", arg: h.manga.slug };
+        kids.push({
+          type: "Card",
+          key: `hl_${h.id}`,
+          variant: "outlined",
+          padding: 12,
+          onTap: targetAction,
+          children: [
+            {
+              type: "Column",
+              gap: 4,
+              children: [
+                {
+                  type: "Row",
+                  mainAxisAlignment: "spaceBetween",
+                  gap: 8,
+                  children: [
+                    {
+                      type: "Text",
+                      text: `${h.author}${h.author_level ? ` · Nv. ${h.author_level}` : ""}`,
+                      textEn: `${h.author}${h.author_level ? ` · Lv. ${h.author_level}` : ""}`,
+                      style: "label",
+                      maxLines: 1,
+                    },
+                    {
+                      type: "Badge",
+                      text: `${h.reactions || 0} 👍`,
+                    },
+                  ],
+                },
+                {
+                  type: "Text",
+                  text: h.body.slice(0, 180),
+                  style: "p",
+                  maxLines: 3,
+                },
+                {
+                  type: "Text",
+                  text: `${h.manga.title}${h.chapter?.number ? ` · Cap. ${h.chapter.number}` : ""}`,
+                  textEn: `${h.manga.title}${h.chapter?.number ? ` · Ch. ${h.chapter.number}` : ""}`,
+                  style: "caption",
+                  color: "muted",
+                  maxLines: 1,
+                },
+              ],
+            },
+          ],
+        });
+      });
+    }
+
     if (groups.length > 0) {
       kids.push({
         type: "Text",
@@ -698,7 +907,7 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
         textEn: "Scanlation groups",
         style: "h4",
       });
-      groups.slice(0, 8).forEach((g) => {
+      groups.slice(0, 5).forEach((g) => {
         kids.push({
           type: "ListTile",
           key: `grp_${sanitizeKinoId(g.slug)}`,
@@ -725,7 +934,7 @@ function buildCommunityTab(state: Record<string, unknown>): Record<string, unkno
         textEn: "Reader ranking",
         style: "h4",
       });
-      ranking.slice(0, 8).forEach((u) => {
+      ranking.slice(0, 5).forEach((u) => {
         kids.push({
           type: "ListTile",
           key: `rnk_${u.id}`,
@@ -759,12 +968,19 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
   const genre = (state.genre as string) || "";
   const lang = (state.lang as string) || getConfiguredCatalogLang();
   const gq = typeof state.gq === "string" ? state.gq.toLowerCase() : "";
+  const genresList =
+    Array.isArray(state.genresList) && state.genresList.length > 0
+      ? (state.genresList as GenreOption[])
+      : TMO_GENRES;
 
-  const filteredGenres = TMO_GENRES.filter(
+  const showAdult = isAdultEnabled();
+  const filteredGenres = genresList.filter(
     (g) =>
-      !gq ||
-      g.labelEs.toLowerCase().includes(gq) ||
-      g.labelEn.toLowerCase().includes(gq),
+      (showAdult || g.slug !== "18") &&
+      (!gq ||
+        g.labelEs.toLowerCase().includes(gq) ||
+        g.labelEn.toLowerCase().includes(gq) ||
+        g.slug.toLowerCase().includes(gq)),
   );
 
   return [
@@ -806,8 +1022,8 @@ function buildFilterSheets(state: Record<string, unknown>): Record<string, unkno
           type: "ListTile",
           key: `gen_${g.slug || "all"}`,
           dense: true,
-          title: g.labelEs,
-          titleEn: g.labelEn,
+          title: typeof g.count === "number" ? `${g.labelEs} (${g.count})` : g.labelEs,
+          titleEn: typeof g.count === "number" ? `${g.labelEn} (${g.count})` : g.labelEn,
           trailing: g.slug === genre ? { type: "Icon", name: "check", color: "primary" } : undefined,
           onTap: {
             ui: [{ close: "sheet_genre" }, { show: "main_loading" }, { hide: "main_catalog" }],
@@ -857,7 +1073,7 @@ function renderMainScreen(state: Record<string, unknown>): Record<string, unknow
 
   return {
     type: "Scaffold",
-    appBar: buildCompactAppBar("LectorTMO", "LectorTMO", true, [
+    appBar: buildCompactAppBar("LectorOnlineTMO", "LectorOnlineTMO", true, [
       buildShareButton("bar"),
       {
         type: "IconButton",
@@ -897,6 +1113,12 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
   const detail = state.detail as MangaDetailResponse["data"] | undefined;
   const shareTarget = (state.share as { slug: string; title: string } | null) || null;
   const inputs = (state.inputs as Record<string, unknown>) || {};
+  const listStats = state.detailStats as ListStatsResponse | null | undefined;
+  const reviews = state.detailReviews as ReviewsResponse | null | undefined;
+  const reactions = state.detailReactions as ReactionsResponse | null | undefined;
+  const readSlugs = new Set(
+    Array.isArray(state.detailReadSlugs) ? (state.detailReadSlugs as string[]) : [],
+  );
 
   if (!detail) {
     return {
@@ -927,6 +1149,36 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
   const resume = state.detailResume as ProgressResume | null | undefined;
   const firstOrResumeSlug =
     resume?.chapterSlug || (chapters.length > 0 ? chapters[chapters.length - 1].slug : null);
+  const isNovelTitle = String(detail.type || "").toLowerCase().includes("novela");
+  const totalReactions = countTotalReactions(reactions);
+
+  const statBadges: Record<string, unknown>[] = [];
+  if (listStats?.counts) {
+    if (listStats.counts.leyendo > 0) {
+      statBadges.push({
+        type: "Badge",
+        text: `Leyendo: ${listStats.counts.leyendo}`,
+      });
+    }
+    if (listStats.counts.favorito > 0) {
+      statBadges.push({
+        type: "Badge",
+        text: `Favoritos: ${listStats.counts.favorito}`,
+      });
+    }
+  }
+  if (reviews && reviews.count > 0 && typeof reviews.average === "number") {
+    statBadges.push({
+      type: "Badge",
+      text: `★ ${reviews.average.toFixed(1)} (${reviews.count})`,
+    });
+  }
+  if (totalReactions > 0) {
+    statBadges.push({
+      type: "Badge",
+      text: `👍 ${totalReactions}`,
+    });
+  }
 
   const kids: Record<string, unknown>[] = [
     {
@@ -967,6 +1219,16 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
                 ...(detail.adult ? [{ type: "Badge", text: "+18", color: "error" }] : []),
               ],
             },
+            ...(statBadges.length > 0
+              ? [
+                  {
+                    type: "Row",
+                    wrap: true,
+                    gap: 8,
+                    children: statBadges,
+                  },
+                ]
+              : []),
             ...(detail.author
               ? [
                   {
@@ -985,8 +1247,16 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
                     key: "btn_start_read",
                     icon: "play",
                     autofocus: true,
-                    labelText: resume?.cap ? `Continuar Cap. ${resume.cap}` : "Leer primer capítulo",
-                    labelTextEn: resume?.cap ? `Continue Ch. ${resume.cap}` : "Read first chapter",
+                    labelText: resume?.cap
+                      ? `Continuar Cap. ${resume.cap}`
+                      : isNovelTitle
+                        ? "Leer novela"
+                        : "Leer primer capítulo",
+                    labelTextEn: resume?.cap
+                      ? `Continue Ch. ${resume.cap}`
+                      : isNovelTitle
+                        ? "Read novel"
+                        : "Read first chapter",
                     onPressed: {
                       event: "openChapter",
                       arg: firstOrResumeSlug,
@@ -1027,7 +1297,7 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
 
   if (visibleChapters.length === 0) {
     kids.push({
-      type: "EmptyState",
+      type: "emptyState",
       icon: "list",
       title: "Sin capítulos disponibles",
       titleEn: "No chapters available",
@@ -1036,15 +1306,22 @@ function renderDetailScreen(state: Record<string, unknown>): Record<string, unkn
     });
   } else {
     visibleChapters.forEach((ch) => {
+      const isRead = readSlugs.has(ch.slug) || readSlugs.has(String(ch.number));
+      const countText = isNovelTitle
+        ? "Texto"
+        : `${ch.page_count || "?"} págs`;
+      const countTextEn = isNovelTitle
+        ? "Novel"
+        : `${ch.page_count || "?"} pages`;
       kids.push({
         type: "ListTile",
         key: `ch_${sanitizeKinoId(ch.slug)}`,
         dense: true,
         title: `Capítulo ${ch.number}${ch.title ? ` — ${ch.title}` : ""}`,
         titleEn: `Chapter ${ch.number}${ch.title ? ` — ${ch.title}` : ""}`,
-        subtitle: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${ch.page_count || "?"} págs`,
-        subtitleEn: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${ch.page_count || "?"} pages`,
-        trailing: { type: "Icon", name: "arrow_forward" },
+        subtitle: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countText}${isRead ? " · Leído" : ""}`,
+        subtitleEn: `${(ch.lang || detail.lang || "es").toUpperCase()} · ${countTextEn}${isRead ? " · Read" : ""}`,
+        trailing: { type: "Icon", name: isRead ? "check" : "arrow_forward" },
         onTap: {
           event: "openChapter",
           arg: ch.slug,
@@ -1123,6 +1400,12 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
       : getDefaultReaderMode();
   const rtl = typeof state.rtl === "boolean" ? state.rtl : getDefaultRtl();
   const sliceIndex = typeof state.pageSlice === "number" ? state.pageSlice : 0;
+  const chapterComments = Array.isArray(state.chapterComments)
+    ? (state.chapterComments as ChapterCommentItem[])
+    : [];
+  const showComments = state.showComments === true;
+  const reportedSlug =
+    typeof state.reportedChapterSlug === "string" ? state.reportedChapterSlug : "";
 
   if (!chapter?.data) {
     return {
@@ -1148,31 +1431,49 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
 
   const d = chapter.data;
   const allPages = Array.isArray(d.pages) ? d.pages : [];
-  const start = sliceIndex * PAGE_SLICE_SIZE;
+  const novelParagraphs = allPages.length === 0 ? extractNovelParagraphs(d.text_content) : [];
+  const isNovel = allPages.length === 0 && novelParagraphs.length > 0;
+
+  const start = sliceIndex * (isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE);
   const slicePages = allPages.slice(start, start + PAGE_SLICE_SIZE);
+  const sliceParagraphs = novelParagraphs.slice(start, start + NOVEL_PARAGRAPHS_PER_SLICE);
   const titleText = `${d.manga?.title || "Manga"} · Cap. ${d.number}`;
   const titleEn = `${d.manga?.title || "Manga"} · Ch. ${d.number}`;
 
-  const actions: Record<string, unknown>[] = [
-    {
+  const actions: Record<string, unknown>[] = [];
+  if (!isNovel && allPages.length > 0) {
+    actions.push({
       type: "IconButton",
       key: "btn_toggle_mode",
       icon: mode === "strip" ? "list" : "visibility",
       labelText: mode === "strip" ? "Modo páginas" : "Modo cascada",
       labelTextEn: mode === "strip" ? "Paged mode" : "Strip mode",
       onPressed: "toggleReaderMode",
-    },
-  ];
-  if (mode === "paged") {
+    });
+    if (mode === "paged") {
+      actions.push({
+        type: "IconButton",
+        key: "btn_toggle_rtl",
+        icon: rtl ? "arrow_back" : "arrow_forward",
+        labelText: rtl ? "Der → Izq" : "Izq → Der",
+        labelTextEn: rtl ? "RTL" : "LTR",
+        onPressed: "toggleRtl",
+      });
+    }
+  }
+  if (chapterComments.length > 0) {
     actions.push({
       type: "IconButton",
-      key: "btn_toggle_rtl",
-      icon: rtl ? "arrow_back" : "arrow_forward",
-      labelText: rtl ? "Der → Izq" : "Izq → Der",
-      labelTextEn: rtl ? "RTL" : "LTR",
-      onPressed: "toggleRtl",
+      key: "btn_toggle_comments",
+      icon: "mood",
+      labelText: `Comentarios (${chapterComments.length})`,
+      labelTextEn: `Comments (${chapterComments.length})`,
+      onPressed: "toggleComments",
     });
   }
+
+  const totalUnits = isNovel ? novelParagraphs.length : allPages.length;
+  const unitSize = isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE;
 
   const navFooter: Record<string, unknown> = {
     type: "Row",
@@ -1192,13 +1493,17 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
             },
           ]
         : [{ type: "Spacer" }]),
-      ...(start + PAGE_SLICE_SIZE < allPages.length
+      ...(start + unitSize < totalUnits
         ? [
             {
               type: "ElevatedButton",
               key: "btn_next_slice",
-              labelText: `Págs ${start + PAGE_SLICE_SIZE + 1}–${Math.min(allPages.length, start + PAGE_SLICE_SIZE * 2)}`,
-              labelTextEn: `Pages ${start + PAGE_SLICE_SIZE + 1}–${Math.min(allPages.length, start + PAGE_SLICE_SIZE * 2)}`,
+              labelText: isNovel
+                ? `Parte ${sliceIndex + 2}`
+                : `Págs ${start + unitSize + 1}–${Math.min(totalUnits, start + unitSize * 2)}`,
+              labelTextEn: isNovel
+                ? `Part ${sliceIndex + 2}`
+                : `Pages ${start + unitSize + 1}–${Math.min(totalUnits, start + unitSize * 2)}`,
               onPressed: { event: "setPageSlice", arg: String(sliceIndex + 1) },
             },
           ]
@@ -1218,7 +1523,114 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
     ],
   };
 
+  const commentsBlock: Record<string, unknown>[] =
+    showComments && chapterComments.length > 0
+      ? [
+          {
+            type: "Text",
+            text: `Comentarios del capítulo (${chapterComments.length})`,
+            textEn: `Chapter comments (${chapterComments.length})`,
+            style: "h4",
+          },
+          ...chapterComments.slice(0, 6).map((c) => ({
+            type: "Card",
+            key: `ch_cmt_${c.id}`,
+            variant: "outlined",
+            canRequestFocus: true,
+            padding: 12,
+            children: [
+              {
+                type: "Column",
+                gap: 4,
+                children: [
+                  {
+                    type: "Text",
+                    text: `${c.author}${c.pinned ? " · Fijado" : ""}`,
+                    textEn: `${c.author}${c.pinned ? " · Pinned" : ""}`,
+                    style: "label",
+                  },
+                  {
+                    type: "Text",
+                    text: c.body.slice(0, 260),
+                    style: "p",
+                  },
+                ],
+              },
+            ],
+          })),
+        ]
+      : [];
+
+  // Modo Novela (texto completo cuando pages está vacío y existe text_content)
+  if (isNovel) {
+    return {
+      type: "Scaffold",
+      appBar: buildCompactAppBar(titleText, titleEn, false, actions),
+      body: {
+        type: "SingleChildScrollView",
+        key: `reader_novel_${sanitizeKinoId(d.slug)}_${sliceIndex}`,
+        flex: 1,
+        onScroll: "readerScrolled",
+        children: [
+          {
+            type: "Column",
+            padding: 16,
+            gap: 12,
+            children: [
+              {
+                type: "Card",
+                key: `novel_hdr_${sanitizeKinoId(d.slug)}`,
+                variant: "outlined",
+                canRequestFocus: true,
+                padding: 12,
+                children: [
+                  {
+                    type: "Column",
+                    gap: 4,
+                    children: [
+                      {
+                        type: "Row",
+                        gap: 8,
+                        children: [
+                          { type: "Badge", text: "Novela", color: "primary" },
+                          {
+                            type: "Badge",
+                            text: `${start + 1}–${start + sliceParagraphs.length} de ${novelParagraphs.length}`,
+                          },
+                        ],
+                      },
+                      ...(d.title
+                        ? [
+                            {
+                              type: "Text",
+                              text: d.title,
+                              style: "h4",
+                            },
+                          ]
+                        : []),
+                    ],
+                  },
+                ],
+              },
+              ...sliceParagraphs.map((para, idx) => ({
+                type: "Text",
+                key: `np_${sliceIndex}_${idx}`,
+                text: para,
+                style: "p",
+                canRequestFocus: true,
+              })),
+              navFooter,
+              ...commentsBlock,
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  // Capítulo sin imágenes ni texto (ofrece reporte explícito de imágenes caídas)
   if (slicePages.length === 0) {
+    const alreadyReported = reportedSlug === d.slug;
     return {
       type: "Scaffold",
       appBar: buildCompactAppBar(titleText, titleEn, false, actions),
@@ -1232,14 +1644,32 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
             gap: 12,
             children: [
               {
-                type: "EmptyState",
+                type: "emptyState",
                 icon: "warning",
                 title: "Sin imágenes disponibles",
                 titleEn: "No images available",
-                text: "Este capítulo no devolvió páginas legibles.",
-                textEn: "This chapter returned no readable pages.",
+                text: "Este capítulo no devolvió páginas ni texto legibles.",
+                textEn: "This chapter returned no readable pages or text.",
               },
+              alreadyReported
+                ? {
+                    type: "Badge",
+                    text: "Reporte enviado a LectorOnlineTMO",
+                    color: "primary",
+                  }
+                : {
+                    type: "ElevatedButton",
+                    key: "btn_report_broken",
+                    icon: "warning",
+                    labelText: "Reportar imágenes caídas",
+                    labelTextEn: "Report broken images",
+                    onPressed: {
+                      event: "reportBrokenChapter",
+                      arg: d.slug,
+                    },
+                  },
               navFooter,
+              ...commentsBlock,
             ],
           },
         ],
@@ -1316,6 +1746,7 @@ function renderReaderScreen(state: Record<string, unknown>): Record<string, unkn
               }),
             ),
             navFooter,
+            ...commentsBlock,
           ],
         },
       ],
@@ -1346,26 +1777,58 @@ export const screen = withExportMiddleware(
 async function loadMainCatalog(
   state: Record<string, unknown>,
   page = 1,
+  options: { useQuickSearch?: boolean } = {},
 ): Promise<{ statePatch: Record<string, unknown>; toast?: string }> {
   const order = (state.order as MangaOrder) || "views_today";
   const lang = (state.lang as string) || getConfiguredCatalogLang();
   const genre = (state.genre as string) || "";
   const q = typeof state.q === "string" ? state.q.trim() : "";
 
-  const [listResp, reading] = await Promise.all([
-    tmoClient.getMangas({
-      order,
-      genre: genre || undefined,
-      lang,
-      page,
-      perPage: 12,
-      search: q || undefined,
-    }),
+  const shouldUseQuickSearch =
+    Boolean(options.useQuickSearch && q && !genre && page === 1);
+
+  const [catalogResult, reading, genresResult] = await Promise.allSettled([
+    shouldUseQuickSearch
+      ? tmoClient.quickSearch({ q, lang })
+      : tmoClient.getMangas({
+          order: q && order === "views_today" ? "date" : order,
+          genre: genre || undefined,
+          lang,
+          page,
+          perPage: 12,
+          search: q || undefined,
+        }),
     listReadingProgress(),
+    Array.isArray(state.genresList) && state.genresList.length > 0
+      ? Promise.resolve(state.genresList as GenreOption[])
+      : tmoClient.getGenres(lang),
   ]);
 
+  if (catalogResult.status === "rejected") {
+    throw catalogResult.reason;
+  }
+
+  const rawResp = catalogResult.value;
+  const respMeta =
+    "meta" in rawResp ? (rawResp.meta as { current_page?: number; last_page?: number } | undefined) : undefined;
+  let rawItems = rawResp.data || [];
+  let hasNext = (respMeta?.current_page || 1) < (respMeta?.last_page || 1);
+
+  // Si quickSearch vino vacío en página 1, intenta búsqueda paginada en /api/mangas?q=...
+  if (shouldUseQuickSearch && rawItems.length === 0) {
+    const fallbackList = await tmoClient.getMangas({
+      order: "date",
+      lang,
+      page: 1,
+      perPage: 12,
+      search: q,
+    });
+    rawItems = fallbackList.data || [];
+    hasNext = (fallbackList.meta?.current_page || 1) < (fallbackList.meta?.last_page || 1);
+  }
+
   const showAdult = isAdultEnabled();
-  const filtered = (listResp.data || []).filter((m) => showAdult || !m.adult);
+  const filtered = rawItems.filter((m) => showAdult || !m.adult);
   const prevItems = page > 1 && Array.isArray(state.items) ? (state.items as MangaListItem[]) : [];
   const merged = page > 1 ? [...prevItems, ...filtered] : filtered;
 
@@ -1376,9 +1839,47 @@ async function loadMainCatalog(
       errorMsg: "",
       page,
       items: merged.slice(0, 24),
-      hasNext: (listResp.meta?.current_page || 1) < (listResp.meta?.last_page || 1),
-      reading,
+      hasNext,
+      reading: reading.status === "fulfilled" ? reading.value : [],
+      ...(genresResult.status === "fulfilled" ? { genresList: genresResult.value } : {}),
     },
+  };
+}
+
+async function fetchMangaExtras(slug: string): Promise<Record<string, unknown>> {
+  const [statsRes, reviewsRes, reactionsRes, readRes] = await Promise.allSettled([
+    tmoClient.getMangaListStats(slug),
+    tmoClient.getMangaReviews(slug),
+    tmoClient.getMangaReactions(slug),
+    tmoClient.getMangaReadChapters(slug),
+  ]);
+  return {
+    detailStats: statsRes.status === "fulfilled" ? statsRes.value : null,
+    detailReviews: reviewsRes.status === "fulfilled" ? reviewsRes.value : null,
+    detailReactions: reactionsRes.status === "fulfilled" ? reactionsRes.value : null,
+    detailReadSlugs:
+      readRes.status === "fulfilled" ? extractReadSlugs(readRes.value) : [],
+  };
+}
+
+async function fetchCommunityBundle(lang: string): Promise<Record<string, unknown>> {
+  const [groupsRes, rankingRes, highlightsRes, notificationsRes] = await Promise.allSettled([
+    tmoClient.getGroups(),
+    tmoClient.getRanking(),
+    tmoClient.getCommentHighlights({ tab: "top", limit: 6, lang }),
+    tmoClient.getNotifications(),
+  ]);
+  return {
+    groups: groupsRes.status === "fulfilled" ? groupsRes.value.data || [] : [],
+    ranking: rankingRes.status === "fulfilled" ? rankingRes.value.data || [] : [],
+    highlights:
+      highlightsRes.status === "fulfilled" && highlightsRes.value
+        ? highlightsRes.value.data || []
+        : [],
+    notifications:
+      notificationsRes.status === "fulfilled" && notificationsRes.value
+        ? notificationsRes.value.data || []
+        : [],
   };
 }
 
@@ -1429,9 +1930,10 @@ export const screenEvent = withExportMiddleware(
               : null;
 
         if (deepSlug) {
-          const [detailResp, resume] = await Promise.all([
+          const [detailResp, resume, extras] = await Promise.all([
             tmoClient.getMangaDetail(deepSlug),
             getMangaProgress(deepSlug),
+            fetchMangaExtras(deepSlug),
           ]);
           void tmoClient.trackView("manga", deepSlug);
           return {
@@ -1440,6 +1942,7 @@ export const screenEvent = withExportMiddleware(
               detail: detailResp.data,
               detailResume: resume,
               chapPage: 0,
+              ...extras,
             },
             route: { push: "detail", params: { slug: deepSlug } },
           };
@@ -1455,44 +1958,48 @@ export const screenEvent = withExportMiddleware(
       // 3. Cambio de pestañas en NavigationBar
       if (name === "switchTab") {
         const nextTab = resolveTabKey(event.value);
+        const lang = (state.lang as string) || getConfiguredCatalogLang();
         const patch: Record<string, unknown> = { tab: nextTab };
         if (nextTab === "latest" && !Array.isArray(state.latest)) {
           const latest = await tmoClient.getLatestChapters({
-            lang: (state.lang as string) || getConfiguredCatalogLang(),
+            lang,
+            type: (state.latestType as LatestChapterType) || "all",
             page: 1,
+            perPage: 24,
           });
           const showAdult = isAdultEnabled();
           patch.latest = (latest.data || []).filter((c) => showAdult || !c.adult);
         }
         if (nextTab === "community" && !Array.isArray(state.groups)) {
-          const [groups, ranking] = await Promise.all([
-            tmoClient.getGroups(),
-            tmoClient.getRanking(),
-          ]);
-          patch.groups = groups.data || [];
-          patch.ranking = ranking.data || [];
+          Object.assign(patch, await fetchCommunityBundle(lang));
         }
         return { state: patch };
       }
 
-      if (name === "loadLatest") {
+      if (name === "loadLatest" || name === "setLatestType") {
+        const latestType: LatestChapterType =
+          name === "setLatestType"
+            ? ((String(event.arg || "all") as LatestChapterType) || "all")
+            : ((state.latestType as LatestChapterType) || "all");
         const latest = await tmoClient.getLatestChapters({
           lang: (state.lang as string) || getConfiguredCatalogLang(),
+          type: latestType,
           page: 1,
+          perPage: 24,
         });
         const showAdult = isAdultEnabled();
         return {
-          state: { latest: (latest.data || []).filter((c) => showAdult || !c.adult) },
+          state: {
+            latestType,
+            latest: (latest.data || []).filter((c) => showAdult || !c.adult),
+          },
         };
       }
 
       if (name === "loadCommunity") {
-        const [groups, ranking] = await Promise.all([
-          tmoClient.getGroups(),
-          tmoClient.getRanking(),
-        ]);
+        const lang = (state.lang as string) || getConfiguredCatalogLang();
         return {
-          state: { groups: groups.data || [], ranking: ranking.data || [] },
+          state: await fetchCommunityBundle(lang),
         };
       }
 
@@ -1503,7 +2010,9 @@ export const screenEvent = withExportMiddleware(
             ? event.value
             : (state.q as string) || "";
         const nextState = { ...state, q: nextQuery };
-        const loaded = await loadMainCatalog(nextState, 1);
+        const loaded = await loadMainCatalog(nextState, 1, {
+          useQuickSearch: name === "search" && nextQuery.trim().length > 0,
+        });
         return {
           state: { q: nextQuery, ...loaded.statePatch },
           ui: [{ hide: "main_loading" }, { show: "main_catalog" }],
@@ -1518,7 +2027,10 @@ export const screenEvent = withExportMiddleware(
         const nextState = { ...state };
         if (name === "setOrder") nextState.order = String(event.arg || "views_today");
         if (name === "setGenre") nextState.genre = String(event.arg || "");
-        if (name === "setLang") nextState.lang = String(event.arg || "es");
+        if (name === "setLang") {
+          nextState.lang = String(event.arg || "es");
+          nextState.genresList = undefined;
+        }
         const loaded = await loadMainCatalog(nextState, 1);
         return {
           state: {
@@ -1550,7 +2062,7 @@ export const screenEvent = withExportMiddleware(
         }
         const vb = await kino.visualBrowser.open({
           url: BASE_URL + "/",
-          title: "Verificación LectorTMO",
+          title: "Verificación LectorOnlineTMO",
           doneWhen: { cookies: ["cf_clearance"] },
           collect: {
             cookies: ["cf_clearance"],
@@ -1591,9 +2103,10 @@ export const screenEvent = withExportMiddleware(
       if (name === "openManga") {
         const slug = String(event.arg || "");
         if (!slug) return null;
-        const [detailResp, resume] = await Promise.all([
+        const [detailResp, resume, extras] = await Promise.all([
           tmoClient.getMangaDetail(slug),
           getMangaProgress(slug),
+          fetchMangaExtras(slug),
         ]);
         void tmoClient.trackView("manga", slug);
         return {
@@ -1601,6 +2114,7 @@ export const screenEvent = withExportMiddleware(
             detail: detailResp.data,
             detailResume: resume,
             chapPage: 0,
+            ...extras,
           },
           ui: [{ hide: "main_loading" }, { show: "main_catalog" }],
           route: { push: "detail", params: { slug } },
@@ -1611,15 +2125,24 @@ export const screenEvent = withExportMiddleware(
         const slug = String(event.arg || "");
         const resume = await getMangaProgress(slug);
         if (resume?.chapterSlug) {
-          const chResp = await tmoClient.getChapterDetail(resume.chapterSlug);
+          const [chResp, commentsResp] = await Promise.all([
+            tmoClient.getChapterDetail(resume.chapterSlug),
+            tmoClient.getChapterComments(resume.chapterSlug),
+          ]);
           const pageIdx = Math.max(0, (resume.pag || 1) - 1);
-          const slice = Math.floor(pageIdx / PAGE_SLICE_SIZE);
-          const localPage = pageIdx % PAGE_SLICE_SIZE;
-          const mode = resume.mode || getDefaultReaderMode();
+          const isNovel =
+            (!chResp.data.pages || chResp.data.pages.length === 0) &&
+            extractNovelParagraphs(chResp.data.text_content).length > 0;
+          const unitSize = isNovel ? NOVEL_PARAGRAPHS_PER_SLICE : PAGE_SLICE_SIZE;
+          const slice = Math.floor(pageIdx / unitSize);
+          const localPage = pageIdx % unitSize;
+          const mode = isNovel ? "strip" : resume.mode || getDefaultReaderMode();
           const sliceKey = `reader_pages_${sanitizeKinoId(chResp.data.slug)}_${slice}`;
           return {
             state: {
               chapter: chResp,
+              chapterComments: commentsResp?.data || [],
+              showComments: false,
               readerMode: mode,
               pageSlice: slice,
               currentPageIdx: pageIdx,
@@ -1627,7 +2150,9 @@ export const screenEvent = withExportMiddleware(
             ui: [
               { hide: "main_loading" },
               { show: "main_catalog" },
-              ...(mode === "paged" ? [{ set: { key: sliceKey, value: localPage } }] : []),
+              ...(!isNovel && mode === "paged"
+                ? [{ set: { key: sliceKey, value: localPage } }]
+                : []),
             ],
             route: { push: "reader", params: { slug: resume.chapterSlug } },
           };
@@ -1639,15 +2164,24 @@ export const screenEvent = withExportMiddleware(
         return { state: { chapPage: nextChapPage } };
       }
 
-      // 7. Abrir capítulo en el lector y guardar progreso
+      // 7. Abrir capítulo en el lector y guardar progreso (manga o novela)
       if (name === "openChapter") {
         const chapterSlug = String(event.arg || "");
         if (!chapterSlug) return null;
-        const chResp = await tmoClient.getChapterDetail(chapterSlug);
+        const [chResp, commentsResp] = await Promise.all([
+          tmoClient.getChapterDetail(chapterSlug),
+          tmoClient.getChapterComments(chapterSlug),
+        ]);
         void tmoClient.trackView("chapter", chapterSlug);
 
-        const mode =
-          state.readerMode === "paged" || state.readerMode === "strip"
+        const isNovel =
+          (!chResp.data.pages || chResp.data.pages.length === 0) &&
+          extractNovelParagraphs(chResp.data.text_content).length > 0;
+        const novelCount = isNovel ? extractNovelParagraphs(chResp.data.text_content).length : 0;
+
+        const mode = isNovel
+          ? "strip"
+          : state.readerMode === "paged" || state.readerMode === "strip"
             ? state.readerMode
             : getDefaultReaderMode();
 
@@ -1658,7 +2192,7 @@ export const screenEvent = withExportMiddleware(
           chapterNumber: chResp.data.number,
           chapterSlug: chResp.data.slug,
           pageIndex: 0,
-          totalPages: chResp.data.pages?.length || chResp.data.page_count || 1,
+          totalPages: isNovel ? novelCount : chResp.data.pages?.length || chResp.data.page_count || 1,
           mode,
           totalChapters: chResp.data.manga.total_chapters || 1,
         });
@@ -1667,6 +2201,8 @@ export const screenEvent = withExportMiddleware(
         return {
           state: {
             chapter: chResp,
+            chapterComments: commentsResp?.data || [],
+            showComments: false,
             readerMode: mode,
             pageSlice: 0,
             currentPageIdx: 0,
@@ -1675,7 +2211,23 @@ export const screenEvent = withExportMiddleware(
         };
       }
 
-      // 8. Controles del lector y guardado de progreso exacto (scroll o página)
+      // 8. Reportar capítulo sin imágenes (acción explícita de la persona)
+      if (name === "reportBrokenChapter") {
+        const chapterSlug = String(event.arg || "");
+        if (!chapterSlug) return null;
+        await tmoClient.reportBrokenChapter(chapterSlug, "images");
+        return {
+          state: { reportedChapterSlug: chapterSlug },
+          toast: "Reporte enviado. Gracias por avisar.",
+          toastEn: "Report sent. Thanks for letting us know.",
+        };
+      }
+
+      // 9. Controles del lector y guardado de progreso exacto (scroll, novela o página)
+      if (name === "toggleComments") {
+        return { state: { showComments: !(state.showComments === true) } };
+      }
+
       if (name === "toggleReaderMode") {
         const cur =
           state.readerMode === "paged" || state.readerMode === "strip"
@@ -1696,7 +2248,14 @@ export const screenEvent = withExportMiddleware(
       if (name === "readerScrolled" || name === "readerPageChanged") {
         const ch = state.chapter as ChapterDetailResponse | undefined;
         if (!ch?.data) return null;
-        const total = Math.max(1, ch.data.pages?.length || ch.data.page_count || 1);
+        const novelParagraphs =
+          !ch.data.pages || ch.data.pages.length === 0
+            ? extractNovelParagraphs(ch.data.text_content)
+            : [];
+        const total = Math.max(
+          1,
+          ch.data.pages?.length || novelParagraphs.length || ch.data.page_count || 1,
+        );
         const slice = typeof state.pageSlice === "number" ? state.pageSlice : 0;
 
         let pageIdx = 0;

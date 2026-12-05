@@ -36,11 +36,11 @@ export function buildShareSheet(
 ): Record<string, unknown> {
   const defaultText = share
     ? isEnglishLang()
-      ? `I'm reading "${share.title}" on LectorTMO`
-      : `Estoy leyendo «${share.title}» en LectorTMO`
+      ? `I'm reading "${share.title}" on LectorOnlineTMO`
+      : `Estoy leyendo «${share.title}» en LectorOnlineTMO`
     : isEnglishLang()
-      ? "Reading manga on LectorTMO"
-      : "Leyendo manga en LectorTMO";
+      ? "Reading manga on LectorOnlineTMO"
+      : "Leyendo manga en LectorOnlineTMO";
 
   const currentText =
     typeof inputs.shareText === "string" && inputs.shareText.length > 0
@@ -123,11 +123,11 @@ export async function handleShareEvent(
 
     const text = share
       ? isEnglishLang()
-        ? `I'm reading "${share.title}" on LectorTMO`
-        : `Estoy leyendo «${share.title}» en LectorTMO`
+        ? `I'm reading "${share.title}" on LectorOnlineTMO`
+        : `Estoy leyendo «${share.title}» en LectorOnlineTMO`
       : isEnglishLang()
-        ? "Reading manga on LectorTMO"
-        : "Leyendo manga en LectorTMO";
+        ? "Reading manga on LectorOnlineTMO"
+        : "Leyendo manga en LectorOnlineTMO";
 
     return {
       state: {
@@ -164,7 +164,7 @@ export async function handleShareEvent(
     }
 
     const payload: { from: string; text?: string; link?: string } = {
-      from: "LectorTMO",
+      from: "LectorOnlineTMO",
     };
     if (text) payload.text = text;
     if (includeLink && share?.slug) {

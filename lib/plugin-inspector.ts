@@ -13,9 +13,11 @@ export type ScenarioId =
 export type PreviewView =
   | "main"
   | "latest"
+  | "community"
   | "detail"
   | "reader_strip"
   | "reader_paged"
+  | "novel_reader"
   | "share";
 
 export interface CapturedLog {
@@ -215,15 +217,15 @@ export async function runSimulation(opts: {
   let nodeCount = 0;
 
   try {
-    if (opts.view === "main" || opts.view === "latest") {
+    if (opts.view === "main" || opts.view === "latest" || opts.view === "community") {
       const openRes = await plugin.screenEvent(
         screenMod.fakeScreenEvent("open", { device: opts.device, lang: opts.lang }),
       );
       screenState = (openRes?.state as Record<string, unknown>) || {};
-      if (opts.view === "latest" && !screenState.cfRequired) {
+      if ((opts.view === "latest" || opts.view === "community") && !screenState.cfRequired) {
         const tabRes = await plugin.screenEvent(
           screenMod.fakeScreenEvent("switchTab", {
-            value: "latest",
+            value: opts.view,
             device: opts.device,
             lang: opts.lang,
             state: screenState,
@@ -253,10 +255,18 @@ export async function runSimulation(opts: {
         screenState = { ...screenState, ...(shareRes?.state as Record<string, unknown>) };
       }
       routeName = detRes?.route ? "detail" : "main";
-    } else if (opts.view === "reader_strip" || opts.view === "reader_paged") {
+    } else if (
+      opts.view === "reader_strip" ||
+      opts.view === "reader_paged" ||
+      opts.view === "novel_reader"
+    ) {
+      const chapterSlug =
+        opts.view === "novel_reader"
+          ? "hilos-del-destino-novela-capitulo-0-m852"
+          : "solo-leveling-arise-cap-180";
       const chRes = await plugin.screenEvent(
         screenMod.fakeScreenEvent("openChapter", {
-          arg: "solo-leveling-arise-cap-180",
+          arg: chapterSlug,
           device: opts.device,
           lang: opts.lang,
         }),
@@ -331,8 +341,8 @@ export async function runSimulation(opts: {
 
   return {
     manifestSummary: {
-      id: String(manifest.id || "lectortmo"),
-      name: String(manifest.name || "LectorTMO"),
+      id: String(manifest.id || "lectoronlinetmo"),
+      name: String(manifest.name || "LectorOnlineTMO"),
       version: String(manifest.version || "1.0.0"),
       apiVersion: Number(manifest.apiVersion || 14),
       effectiveApiVersion: effectiveApi,

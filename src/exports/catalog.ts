@@ -124,13 +124,24 @@ export const search = withExportMiddleware(
     const showAdult = isAdultEnabled();
 
     const resp = await tmoClient.getMangas({
+      order: "date",
       search: q,
       lang,
       page,
       perPage: 20,
     });
 
-    const items = (resp.data || [])
+    let rawList = resp.data || [];
+    if (page === 1 && rawList.length === 0) {
+      try {
+        const quick = await tmoClient.quickSearch({ q, lang });
+        rawList = quick.data || [];
+      } catch {
+        /* mantener resultado vacío si /api/search falla opcionalmente */
+      }
+    }
+
+    const items = rawList
       .filter((m) => showAdult || !m.adult)
       .map(toKinoMangaItem);
 
@@ -217,8 +228,8 @@ export const details = withExportMiddleware(
 export const resolve = withExportMiddleware("resolve", async () => {
   // catalogOnly: true — la lectura se realiza dentro de la pantalla del plugin
   const msg = pickMessage(
-    "Abre este título en la pantalla de LectorTMO para leer los capítulos.",
-    "Open this title in the LectorTMO screen to read chapters.",
+    "Abre este título en la pantalla de LectorOnlineTMO para leer los capítulos.",
+    "Open this title in the LectorOnlineTMO screen to read chapters.",
   );
   if (typeof kino !== "undefined" && typeof kino.error === "function") {
     throw kino.error("not_found", "catalogOnly", { userMessage: msg });
@@ -282,7 +293,7 @@ export const action = withExportMiddleware(
       }
       const r = await kino.visualBrowser.open({
         url: BASE_URL + "/",
-        title: "LectorTMO",
+        title: "LectorOnlineTMO",
         doneWhen: { cookies: ["cf_clearance"] },
         collect: {
           cookies: ["cf_clearance"],

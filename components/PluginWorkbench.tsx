@@ -33,9 +33,11 @@ type ScenarioId =
 type PreviewView =
   | "main"
   | "latest"
+  | "community"
   | "detail"
   | "reader_strip"
   | "reader_paged"
+  | "novel_reader"
   | "share";
 
 interface InspectPayload {
@@ -124,9 +126,11 @@ const SCENARIO_OPTIONS: Array<{ id: ScenarioId; label: string; desc: string }> =
 const VIEW_TABS: Array<{ id: PreviewView; label: string }> = [
   { id: "main", label: "Portada" },
   { id: "latest", label: "Recientes" },
+  { id: "community", label: "Comunidad" },
   { id: "detail", label: "Ficha manga" },
   { id: "reader_strip", label: "Lector cascada" },
   { id: "reader_paged", label: "Lector páginas" },
+  { id: "novel_reader", label: "Lector novela" },
   { id: "share", label: "Kino Social" },
 ];
 
@@ -207,13 +211,13 @@ export function PluginWorkbench({ initialData }: { initialData: InspectPayload |
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl">
-                  LectorTMO · Plugin de Kino
+                  {summary?.name || "LectorOnlineTMO"} · Plugin de Kino
                 </h1>
                 <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                  apiVersion {summary?.apiVersion ?? 14} (+20/22)
+                  v{summary?.version ?? "1.1.0"} · apiVersion {summary?.apiVersion ?? 14} (+20/22)
                 </span>
                 <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300">
-                  solo catálogo · Celular y TV
+                  id: {summary?.id ?? "lectoronlinetmo"} · Celular y TV
                 </span>
               </div>
               <p className="mt-1 text-sm text-slate-400">
@@ -668,7 +672,7 @@ export function PluginWorkbench({ initialData }: { initialData: InspectPayload |
                   <span className="font-semibold text-white">1. Crea el repositorio público:</span>{" "}
                   Entra a GitHub, toca el botón verde <strong className="text-white">+</strong>{" "}
                   arriba a la derecha y elige <strong className="text-white">New repository</strong>.
-                  Ponle nombre (ejemplo: <code className="text-rose-300">kino-lectortmo</code>),
+                  Ponle nombre (ejemplo: <code className="text-rose-300">kino-lectoronlinetmo</code>),
                   marca <strong className="text-white">Public</strong> y presiona{" "}
                   <strong className="text-white">Create repository</strong>.
                 </li>
@@ -726,12 +730,12 @@ export function PluginWorkbench({ initialData }: { initialData: InspectPayload |
                   <span className="font-semibold text-white">1. Abre Kino → Plugins:</span> Toca{" "}
                   <strong className="text-white">Instalar plugin</strong> (o el botón{" "}
                   <strong className="text-white">+</strong>), escribe{" "}
-                  <code className="text-rose-300">tu-usuario/kino-lectortmo</code> y acepta la hoja
+                  <code className="text-rose-300">tu-usuario/kino-lectoronlinetmo</code> y acepta la hoja
                   de permisos.
                 </li>
                 <li className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                   <span className="font-semibold text-white">
-                    2. Si LectorTMO pide verificación Cloudflare:
+                    2. Si LectorOnlineTMO pide verificación Cloudflare:
                   </span>{" "}
                   Verás el botón <strong className="text-white">Verificar acceso</strong> en la
                   portada (o en Ajustes del plugin). Tócalo, completa el reto en la ventana segura

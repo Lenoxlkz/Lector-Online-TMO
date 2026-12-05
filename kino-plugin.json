@@ -1,11 +1,11 @@
 {
-  "id": "lectortmo",
-  "name": "LectorTMO",
-  "version": "1.0.0",
+  "id": "lectoronlinetmo",
+  "name": "LectorOnlineTMO",
+  "version": "1.1.0",
   "apiVersion": 14,
   "entry": "plugin.js",
   "icon": "icon.png",
-  "description": "Catálogo y lector de manga, manhwa y manhua de LectorTMO en español e inglés, con seguimiento de lectura y pantallas para celular y TV.",
+  "description": "Catálogo y lector de manga, manhwa, manhua y novelas de LectorOnlineTMO en español e inglés, con seguimiento de lectura y pantallas para celular y TV.",
   "color": "#C81E3A",
   "catalogOnly": true,
   "categories": ["anime", "utilities"],
@@ -19,8 +19,8 @@
     "screen"
   ],
   "screen": {
-    "label": "LectorTMO",
-    "labelEn": "LectorTMO",
+    "label": "LectorOnlineTMO",
+    "labelEn": "LectorOnlineTMO",
     "icon": "bookmark",
     "menuOpens": "screen"
   },
@@ -102,8 +102,8 @@
     },
     {
       "key": "linkCf",
-      "label": "Verificar acceso en LectorTMO",
-      "labelEn": "Verify access on LectorTMO",
+      "label": "Verificar acceso en LectorOnlineTMO",
+      "labelEn": "Verify access on LectorOnlineTMO",
       "type": "action",
       "devices": ["phone"],
       "hint": "Abre el sitio para completar la verificación de seguridad y guardar la sesión.",

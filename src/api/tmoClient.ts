@@ -6,23 +6,44 @@
 
 import { BASE_URL, executeWithMiddleware } from "../core/middleware";
 import {
+  ChapterCommentsResponse,
   ChapterDetailResponse,
+  ChapterReportResponse,
+  CommentsHighlightsResponse,
+  GenreApiItem,
   GroupsResponse,
   LatestChaptersResponse,
   ListStatsResponse,
   MangaDetailResponse,
   MangaListResponse,
+  NotificationsResponse,
   RankingResponse,
+  ReactionsResponse,
+  ReadChaptersResponse,
   ReviewsResponse,
+  SearchResponse,
+  SHAPE_CHAPTER_COMMENTS,
   SHAPE_CHAPTER_DETAIL,
+  SHAPE_COMMENTS_HIGHLIGHTS,
+  SHAPE_GENRES,
   SHAPE_GROUPS,
   SHAPE_LATEST_CHAPTERS,
   SHAPE_MANGA_DETAIL,
   SHAPE_MANGA_LIST,
+  SHAPE_NOTIFICATIONS,
   SHAPE_RANKING,
+  SHAPE_SEARCH_LIST,
 } from "../types/api";
 
-export type MangaOrder = "views_today" | "views_week" | "views_month" | "new" | "views";
+export type MangaOrder =
+  | "views_today"
+  | "views_week"
+  | "views_month"
+  | "new"
+  | "views"
+  | "date";
+
+export type LatestChapterType = "all" | "manhwa" | "manga" | "manhua" | "novela";
 
 export interface GetMangasParams {
   order?: MangaOrder;
@@ -38,6 +59,7 @@ export interface GenreOption {
   labelEs: string;
   labelEn: string;
   kinoId: string;
+  count?: number;
 }
 
 export const TMO_GENRES: GenreOption[] = [
@@ -53,6 +75,9 @@ export const TMO_GENRES: GenreOption[] = [
   { slug: "ciencia-ficcion", labelEs: "Ciencia ficción", labelEn: "Sci-Fi", kinoId: "ciencia-ficcion" },
   { slug: "isekai", labelEs: "Isekai", labelEn: "Isekai", kinoId: "isekai" },
   { slug: "shonen", labelEs: "Shonen", labelEn: "Shonen", kinoId: "shonen" },
+  { slug: "shoujo", labelEs: "Shoujo", labelEn: "Shoujo", kinoId: "shoujo" },
+  { slug: "seinen", labelEs: "Seinen", labelEn: "Seinen", kinoId: "seinen" },
+  { slug: "josei", labelEs: "Josei", labelEn: "Josei", kinoId: "josei" },
   { slug: "slice-of-life", labelEs: "Recuentos de la vida", labelEn: "Slice of life", kinoId: "slice-of-life" },
 ];
 
@@ -68,6 +93,7 @@ const GENRE_MAP: Record<string, string> = {
   fantasy: "fantasia",
   fantasia: "fantasia",
   romance: "romance",
+  "en-romance": "romance",
   mystery: "misterio",
   misterio: "misterio",
   horror: "terror",
@@ -81,12 +107,18 @@ const GENRE_MAP: Record<string, string> = {
   isekai: "isekai",
   shonen: "shonen",
   shounen: "shonen",
+  shoujo: "shoujo",
+  seinen: "seinen",
+  josei: "josei",
   school: "escolar",
   escolar: "escolar",
   mecha: "mecha",
   "slice-of-life": "slice-of-life",
   "slice of life": "slice-of-life",
 };
+
+const GENRE_CACHE_TTL_MS = 5 * 60 * 1000;
+const genreCache: Record<string, { fetchedAt: number; items: GenreOption[] }> = {};
 
 export function mapGenreToKino(slugOrName: string): string {
   const norm = String(slugOrName || "")
@@ -149,23 +181,31 @@ export function isAdultEnabled(): boolean {
 }
 
 export const tmoClient = {
-  /** GET /api/mangas — listado, ordenamiento, filtro por género y búsqueda. */
+  /** GET /api/mangas — listado, ordenamiento, filtro por género y búsqueda paginada (`q`). */
   async getMangas(params: GetMangasParams = {}): Promise<MangaListResponse> {
     const qs = new URLSearchParams();
-    if (params.order) qs.set("order", params.order);
-    if (params.genre) {
-      const langPrefix = params.lang === "en" ? "en-" : "";
-      const g = params.genre.startsWith("en-") || params.genre.startsWith("es-")
-        ? params.genre
-        : `${langPrefix}${params.genre}`;
-      qs.set("genre", g);
-    }
     const lang = params.lang ?? getConfiguredCatalogLang();
     if (lang && lang !== "all") qs.set("lang", lang);
+
+    if (params.order) {
+      qs.set("order", params.order);
+    } else if (params.search && params.search.trim()) {
+      qs.set("order", "date");
+    }
+
+    if (params.genre) {
+      const raw = params.genre.trim();
+      const isAlreadyPrefixedOrGlobal =
+        raw === "18" || raw.startsWith("en-") || raw.startsWith("es-");
+      const g =
+        lang === "en" && !isAlreadyPrefixedOrGlobal ? `en-${raw}` : raw;
+      qs.set("genre", g);
+    }
+
     qs.set("per_page", String(params.perPage ?? 12));
     if (params.page && params.page > 1) qs.set("page", String(params.page));
     if (params.search && params.search.trim()) {
-      qs.set("search", params.search.trim());
+      qs.set("q", params.search.trim());
     }
 
     return executeWithMiddleware<MangaListResponse>({
@@ -179,17 +219,90 @@ export const tmoClient = {
     });
   },
 
-  /** GET /api/chapters/latest — capítulos publicados recientemente. */
+  /** GET /api/search — búsqueda rápida directa por título/texto. */
+  async quickSearch(params: { q: string; lang?: string }): Promise<SearchResponse> {
+    const qs = new URLSearchParams();
+    const lang = params.lang ?? getConfiguredCatalogLang();
+    if (lang && lang !== "all") qs.set("lang", lang);
+    qs.set("q", params.q.trim());
+
+    return executeWithMiddleware<SearchResponse>({
+      operation: "tmo.quickSearch",
+      method: "GET",
+      path: `/api/search?${qs.toString()}`,
+      shape: SHAPE_SEARCH_LIST,
+      softValidation: true,
+      timeoutMs: 7500,
+      maxRetries: 1,
+    });
+  },
+
+  /** GET /api/genres — lista dinámica de géneros con conteo real y caché en memoria. */
+  async getGenres(langParam?: string): Promise<GenreOption[]> {
+    const resolvedLang = langParam && langParam !== "all" ? langParam : "es";
+    const showAdult = isAdultEnabled();
+    const cacheKey = `${resolvedLang}:${showAdult ? "18" : "safe"}`;
+    const cached = genreCache[cacheKey];
+    if (cached && Date.now() - cached.fetchedAt < GENRE_CACHE_TTL_MS) {
+      return cached.items;
+    }
+
+    const fallback = TMO_GENRES.filter((g) => showAdult || g.slug !== "18");
+    try {
+      const raw = await executeWithMiddleware<GenreApiItem[]>({
+        operation: "tmo.getGenres",
+        method: "GET",
+        path: `/api/genres?lang=${encodeURIComponent(resolvedLang)}`,
+        shape: SHAPE_GENRES,
+        softValidation: true,
+        timeoutMs: 6000,
+        maxRetries: 0,
+      });
+
+      if (!Array.isArray(raw) || raw.length === 0) return fallback;
+
+      const bySlug = new Map<string, GenreOption>();
+      for (const preset of TMO_GENRES) {
+        if (preset.slug) bySlug.set(preset.slug, preset);
+      }
+
+      const mapped: GenreOption[] = [TMO_GENRES[0]];
+      const seen = new Set<string>([""]);
+      for (const item of raw) {
+        const slug = String(item.slug || "").trim();
+        if (!slug || seen.has(slug)) continue;
+        if (!showAdult && slug === "18") continue;
+        seen.add(slug);
+        const known = bySlug.get(slug.replace(/^(en|es)-/, ""));
+        mapped.push({
+          slug,
+          labelEs: known?.labelEs || item.name || slug,
+          labelEn: known?.labelEn || item.name || slug,
+          kinoId: mapGenreToKino(slug),
+          count: typeof item.count === "number" ? item.count : undefined,
+        });
+      }
+
+      genreCache[cacheKey] = { fetchedAt: Date.now(), items: mapped };
+      return mapped;
+    } catch {
+      return fallback;
+    }
+  },
+
+  /** GET /api/chapters/latest — capítulos publicados recientemente con filtro por tipo. */
   async getLatestChapters(params: {
     lang?: string;
-    type?: string;
+    type?: LatestChapterType | string;
     page?: number;
+    perPage?: number;
   } = {}): Promise<LatestChaptersResponse> {
     const qs = new URLSearchParams();
     const lang = params.lang ?? getConfiguredCatalogLang();
     if (lang && lang !== "all") qs.set("lang", lang);
     qs.set("type", params.type ?? "all");
     qs.set("page", String(params.page ?? 1));
+    qs.set("per_page", String(params.perPage ?? 24));
 
     return executeWithMiddleware<LatestChaptersResponse>({
       operation: "tmo.getLatestChapters",
@@ -215,7 +328,7 @@ export const tmoClient = {
     });
   },
 
-  /** GET /api/chapters/{chapterSlug} — páginas e información de navegación del capítulo. */
+  /** GET /api/chapters/{chapterSlug} — páginas/texto e información de navegación del capítulo. */
   async getChapterDetail(chapterSlug: string): Promise<ChapterDetailResponse> {
     return executeWithMiddleware<ChapterDetailResponse>({
       operation: "tmo.getChapterDetail",
@@ -254,6 +367,99 @@ export const tmoClient = {
     });
   },
 
+  /** GET /api/comments/highlights — comentarios destacados de la comunidad (opcional). */
+  async getCommentHighlights(params: {
+    tab?: string;
+    limit?: number;
+    lang?: string;
+  } = {}): Promise<CommentsHighlightsResponse | null> {
+    try {
+      const qs = new URLSearchParams();
+      qs.set("tab", params.tab ?? "top");
+      qs.set("limit", String(params.limit ?? 6));
+      const lang = params.lang ?? getConfiguredCatalogLang();
+      if (lang && lang !== "all") qs.set("lang", lang);
+
+      return await executeWithMiddleware<CommentsHighlightsResponse>({
+        operation: "tmo.getCommentHighlights",
+        method: "GET",
+        path: `/api/comments/highlights?${qs.toString()}`,
+        shape: SHAPE_COMMENTS_HIGHLIGHTS,
+        softValidation: true,
+        timeoutMs: 6000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  /** GET /api/notifications — novedades de capítulos recién publicados (opcional). */
+  async getNotifications(): Promise<NotificationsResponse | null> {
+    try {
+      return await executeWithMiddleware<NotificationsResponse>({
+        operation: "tmo.getNotifications",
+        method: "GET",
+        path: "/api/notifications",
+        shape: SHAPE_NOTIFICATIONS,
+        softValidation: true,
+        timeoutMs: 6000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  /** GET /api/chapters/{slug}/comments — comentarios de un capítulo (opcional). */
+  async getChapterComments(chapterSlug: string): Promise<ChapterCommentsResponse | null> {
+    try {
+      return await executeWithMiddleware<ChapterCommentsResponse>({
+        operation: "tmo.getChapterComments",
+        method: "GET",
+        path: `/api/chapters/${encodeURIComponent(chapterSlug)}/comments`,
+        shape: SHAPE_CHAPTER_COMMENTS,
+        softValidation: true,
+        timeoutMs: 5000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  /** GET /api/mangas/{slug}/reactions — reacciones de la comunidad (opcional). */
+  async getMangaReactions(slug: string): Promise<ReactionsResponse | null> {
+    try {
+      return await executeWithMiddleware<ReactionsResponse>({
+        operation: "tmo.getMangaReactions",
+        method: "GET",
+        path: `/api/mangas/${encodeURIComponent(slug)}/reactions`,
+        shape: null,
+        timeoutMs: 5000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
+  /** GET /api/mangas/{slug}/read-chapters — capítulos marcados como leídos (opcional). */
+  async getMangaReadChapters(slug: string): Promise<ReadChaptersResponse | null> {
+    try {
+      return await executeWithMiddleware<ReadChaptersResponse>({
+        operation: "tmo.getMangaReadChapters",
+        method: "GET",
+        path: `/api/mangas/${encodeURIComponent(slug)}/read-chapters`,
+        shape: null,
+        timeoutMs: 5000,
+        maxRetries: 0,
+      });
+    } catch {
+      return null;
+    }
+  },
+
   /** GET /api/mangas/{slug}/list-stats — estadísticas de listas (opcional). */
   async getMangaListStats(slug: string): Promise<ListStatsResponse | null> {
     try {
@@ -284,6 +490,22 @@ export const tmoClient = {
     } catch {
       return null;
     }
+  },
+
+  /** POST /api/chapter-reports/public — reporta un capítulo sin imágenes tras acción explícita del lector. */
+  async reportBrokenChapter(
+    chapterSlug: string,
+    type = "images",
+  ): Promise<ChapterReportResponse> {
+    return executeWithMiddleware<ChapterReportResponse>({
+      operation: "tmo.reportBrokenChapter",
+      method: "POST",
+      path: "/api/chapter-reports/public",
+      shape: null,
+      bodyJson: { chapter_slug: chapterSlug, type, auto: false },
+      timeoutMs: 6000,
+      maxRetries: 0,
+    });
   },
 
   /** POST /api/views — registra vista (204 sin cuerpo, mejor esfuerzo no bloqueante). */

@@ -24,6 +24,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifestCheck = validateManifest(readFileSync(join(ROOT, "kino-plugin.json"), "utf8"));
 assert.equal(manifestCheck.ok, true, "kino-plugin.json debe validar sin errores");
 const manifest = manifestCheck.manifest;
+assert.equal(manifest.id, "lectoronlinetmo");
+assert.equal(manifest.name, "LectorOnlineTMO");
+assert.equal(manifest.version, "1.1.0");
 const pluginUrl = pathToFileURL(join(ROOT, "plugin.js")).href;
 const plugin = await import(pluginUrl);
 const effectiveApiVersion = featureApiVersion(manifest);
@@ -399,3 +402,197 @@ test("Kino Social: openShare abre la hoja y sendShare pide instalar Kino Social 
   );
   assert.deepEqual(sendRes.go, { installPlugin: { repo: "kinotvapp/kino-social" } });
 });
+
+test("v2 catálogo y búsqueda: /api/search rápido, géneros dinámicos (+18) y filtros de recientes", async () => {
+  const requests = [];
+  const { kino } = createKino(manifest, {
+    device: "phone",
+    config: { lang: "es", showAdult: false },
+    fetchImpl: createScenarioFetch("ok", requests),
+  });
+
+  // 1. open carga genresList filtrando slug "18" cuando showAdult es false
+  const openRes = await runWithKino(kino, () => plugin.screenEvent(fakeScreenEvent("open")));
+  const genreSlugs = (openRes.state?.genresList || []).map((g) => g.slug);
+  assert.ok(genreSlugs.includes("romance"), "Debe incluir géneros dinámicos de /api/genres");
+  assert.equal(genreSlugs.includes("18"), false, "Debe ocultar género +18 cuando showAdult es false");
+
+  // 2. Búsqueda rápida en pantalla usa /api/search
+  const searchEv = await runWithKino(kino, () =>
+    plugin.screenEvent(fakeScreenEvent("search", { value: "Hilos", state: openRes.state })),
+  );
+  assert.ok(
+    requests.some((r) => r.url.startsWith("/api/search?")),
+    "El buscador de pantalla debe consultar /api/search",
+  );
+  assert.equal(searchEv.state?.items?.[0]?.slug, "hilos-del-destino-novela");
+
+  // 3. Filtro de recientes por tipo (manhua / novela)
+  const novelaEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("setLatestType", { arg: "novela", state: openRes.state }),
+    ),
+  );
+  assert.equal(novelaEv.state?.latestType, "novela");
+  assert.equal(novelaEv.state?.latest?.length, 1);
+  assert.equal(novelaEv.state?.latest?.[0]?.type, "Novela");
+});
+
+test("v2 comunidad y detalle enriquecido: cero nodos descartados en phone y tv", async () => {
+  for (const device of ["phone", "tv"]) {
+    const { kino } = createKino(manifest, {
+      device,
+      lang: "es-CO",
+      config: { lang: "es" },
+      fetchImpl: createScenarioFetch("ok"),
+    });
+
+    const openRes = await runWithKino(kino, () =>
+      plugin.screenEvent(fakeScreenEvent("open", { device })),
+    );
+
+    // Comunidad (novedades, destacados, grupos y ranking)
+    const commEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("switchTab", { value: "community", device, state: openRes.state }),
+      ),
+    );
+    assert.ok(Array.isArray(commEv.state?.notifications) && commEv.state.notifications.length > 0);
+    assert.ok(Array.isArray(commEv.state?.highlights) && commEv.state.highlights.length > 0);
+
+    const commRaw = await runWithKino(kino, () =>
+      plugin.screen(fakeScreenContext({ device, state: commEv.state })),
+    );
+    const commChecked = checkScreenTree(commRaw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(
+      commChecked.dropped.length,
+      0,
+      `Comunidad en ${device} sin dropped: ${commChecked.dropped.join("; ")}`,
+    );
+    assert.ok(countNodes(commChecked.tree) <= 600);
+
+    // Ficha manga enriquecida (list-stats, reviews, reactions, read-chapters)
+    const detEv = await runWithKino(kino, () =>
+      plugin.screenEvent(
+        fakeScreenEvent("openManga", {
+          arg: "solo-leveling-arise",
+          device,
+          state: openRes.state,
+        }),
+      ),
+    );
+    assert.equal(detEv.state?.detailStats?.counts?.leyendo, 980);
+    assert.equal(detEv.state?.detailReviews?.count, 42);
+    assert.equal(detEv.state?.detailReactions?.reactions?.r1, 5);
+    assert.ok(detEv.state?.detailReadSlugs?.includes("solo-leveling-arise-cap-179"));
+
+    const detRaw = await runWithKino(kino, () =>
+      plugin.screen(
+        fakeScreenContext({
+          device,
+          route: { name: "detail", params: {} },
+          state: detEv.state,
+        }),
+      ),
+    );
+    const detChecked = checkScreenTree(detRaw, "es", undefined, {
+      apiVersion: effectiveApiVersion,
+    });
+    assert.equal(
+      detChecked.dropped.length,
+      0,
+      `Ficha enriquecida en ${device} sin dropped: ${detChecked.dropped.join("; ")}`,
+    );
+  }
+});
+
+test("v2 lector de novela, comentarios y reporte de capítulo sin imágenes", async () => {
+  const requests = [];
+  const { kino } = createKino(manifest, {
+    device: "tv",
+    lang: "es-CO",
+    config: { lang: "es" },
+    fetchImpl: createScenarioFetch("ok", requests),
+  });
+
+  // 1. Lector de novela (pages: [], text_content: "...")
+  const novelEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("openChapter", {
+        arg: "hilos-del-destino-novela-capitulo-0-m852",
+        device: "tv",
+      }),
+    ),
+  );
+  assert.equal(novelEv.route?.push, "reader");
+  assert.ok(
+    Array.isArray(novelEv.state?.chapterComments) && novelEv.state.chapterComments.length === 1,
+  );
+
+  const novelRaw = await runWithKino(kino, () =>
+    plugin.screen(
+      fakeScreenContext({
+        device: "tv",
+        route: { name: "reader", params: {} },
+        state: { ...novelEv.state, showComments: true },
+      }),
+    ),
+  );
+  const novelChecked = checkScreenTree(novelRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(
+    novelChecked.dropped.length,
+    0,
+    `Lector novela TV sin dropped: ${novelChecked.dropped.join("; ")}`,
+  );
+  const novelJson = JSON.stringify(novelChecked.tree);
+  assert.ok(novelJson.includes("Novela"), "Debe mostrar insignia Novela");
+  assert.ok(novelJson.includes("Valeria"), "Debe renderizar el texto de la novela");
+  assert.ok(novelJson.includes("SofíaN"), "Debe mostrar comentarios del capítulo al expandirlos");
+
+  // 2. Capítulo sin imágenes ni texto -> botón Reportar imágenes caídas -> POST /api/chapter-reports/public
+  const brokenEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("openChapter", {
+        arg: "mi-esposa-es-una-chica-magica-capitulo-0",
+        device: "tv",
+      }),
+    ),
+  );
+  const brokenRaw = await runWithKino(kino, () =>
+    plugin.screen(
+      fakeScreenContext({
+        device: "tv",
+        route: { name: "reader", params: {} },
+        state: brokenEv.state,
+      }),
+    ),
+  );
+  const brokenChecked = checkScreenTree(brokenRaw, "es", undefined, {
+    apiVersion: effectiveApiVersion,
+  });
+  assert.equal(brokenChecked.dropped.length, 0);
+  assert.ok(
+    JSON.stringify(brokenChecked.tree).includes("Reportar imágenes caídas"),
+    "Debe ofrecer botón explícito para reportar capítulo roto",
+  );
+
+  const reportEv = await runWithKino(kino, () =>
+    plugin.screenEvent(
+      fakeScreenEvent("reportBrokenChapter", {
+        arg: "mi-esposa-es-una-chica-magica-capitulo-0",
+        device: "tv",
+        state: brokenEv.state,
+      }),
+    ),
+  );
+  assert.equal(reportEv.state?.reportedChapterSlug, "mi-esposa-es-una-chica-magica-capitulo-0");
+  assert.ok(
+    requests.some((r) => r.url === "/api/chapter-reports/public" && r.method === "POST"),
+    "Debe enviar POST a /api/chapter-reports/public",
+  );
+});
+
